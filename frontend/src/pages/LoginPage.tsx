@@ -3,9 +3,9 @@ import type { FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { ApiError, api } from '../lib/api'
-import type { Me, TelegramAuthResult } from '../lib/types'
+import type { Me } from '../lib/types'
 import { useToast } from '../components/Toast'
-import { TelegramAuthButton } from '../components/TelegramAuthButton'
+import { TelegramDeepLinkLogin } from '../components/TelegramDeepLinkLogin'
 import { FieldError, Spinner } from '../components/ui'
 
 function BrandMark() {
@@ -32,35 +32,41 @@ function CenteredMessage({ message }: { message: string }) {
   )
 }
 
-export function LoginPage() {
-  const queryClient = useQueryClient()
+function RegistrationNameForm({
+  registrationToken,
+  onAuthenticated,
+  onFatal,
+  onBack,
+}: {
+  registrationToken: string
+  onAuthenticated: (user: Me) => void
+  onFatal: (message: string) => void
+  onBack: () => void
+}) {
   const toast = useToast()
-  const navigate = useNavigate()
+  const [fullName, setFullName] = useState('')
+  const [nameError, setNameError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [accessDenied, setAccessDenied] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
 
-  async function handleTelegram(payload: { init_data?: string; widget?: Record<string, unknown> }) {
+  async function submitName(event: FormEvent) {
+    event.preventDefault()
     if (busy) return
     setBusy(true)
-    setError(null)
+    setNameError(null)
     try {
-      const result = await api<TelegramAuthResult>('/auth/telegram', {
+      const result = await api<{ status: string; user: Me }>('/auth/register', {
         method: 'POST',
-        body: { ...payload },
+        body: { registration_token: registrationToken, full_name: fullName },
       })
-      if (result.status === 'authenticated') {
-        queryClient.setQueryData(['me'], result.user)
-        navigate('/')
-      }
+      onAuthenticated(result.user)
     } catch (err) {
       if (err instanceof ApiError) {
-        if (err.status === 403 && err.message === 'Доступ только для сотрудников офиса') {
-          setAccessDenied(err.message)
-        } else if (err.network) {
+        if (err.network) {
           toast.push('Нет связи, изменение не сохранено', 'error')
+        } else if (err.status === 410) {
+          onFatal(err.message)
         } else {
-          setError(err.message)
+          setNameError(err.message)
         }
       } else {
         toast.push('Нет связи, изменение не сохранено', 'error')
@@ -70,6 +76,46 @@ export function LoginPage() {
     }
   }
 
+  return (
+    <form className="card mt-7 p-5" onSubmit={submitName} noValidate>
+      <label className="label" htmlFor="full-name">
+        Имя и фамилия
+      </label>
+      <input
+        id="full-name"
+        className="input"
+        autoFocus
+        autoComplete="name"
+        value={fullName}
+        onChange={(event) => {
+          setFullName(event.target.value)
+          if (nameError) setNameError(null)
+        }}
+        placeholder="Например: Иван Петров"
+      />
+      <FieldError message={nameError} />
+      <p className="mt-1.5 text-xs text-slate-500">От 2 до 60 символов, одной строкой.</p>
+      <button type="submit" className="btn-primary mt-5 w-full py-3.5" disabled={busy}>
+        {busy ? 'Сохраняем…' : 'Продолжить'}
+      </button>
+      <button type="button" className="btn-ghost mt-2 w-full" disabled={busy} onClick={onBack}>
+        Назад
+      </button>
+    </form>
+  )
+}
+
+export function LoginPage() {
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const [accessDenied, setAccessDenied] = useState<string | null>(null)
+  const [registrationToken, setRegistrationToken] = useState<string | null>(null)
+
+  function finishLogin(user: Me) {
+    queryClient.setQueryData(['me'], user)
+    navigate('/')
+  }
+
   if (accessDenied) return <CenteredMessage message={accessDenied} />
 
   return (
@@ -77,22 +123,47 @@ export function LoginPage() {
       <div className="mx-auto flex min-h-screen w-full max-w-md flex-col px-5 pb-8 pt-8">
         <BrandMark />
         <div className="flex flex-1 flex-col justify-center py-12">
-          <p className="eyebrow">Офис-бот</p>
-          <h1 className="mt-2 text-[34px] font-extrabold leading-[1.1] tracking-tight text-slate-900">
-            Уборка офиса —<br />
-            под контролем
-          </h1>
-          <p className="mt-3 text-[15px] leading-relaxed text-slate-600">
-            Чек-лист дня, напоминания сотрудникам и история уборок в одном месте.
-          </p>
-          <div className="card mt-8 p-5">
-            <p className="text-base font-semibold text-slate-900">Вход для сотрудников</p>
-            <p className="mb-4 mt-1 text-sm leading-relaxed text-slate-500">
-              Войти может тот, кто уже есть в списке людей, или тот, кто открыл действующее приглашение.
-            </p>
-            <TelegramAuthButton busy={busy} onAuth={handleTelegram} />
-            <FieldError message={error} />
-          </div>
+          {registrationToken ? (
+            <>
+              <p className="eyebrow">Знакомство</p>
+              <h1 className="mt-2 text-[32px] font-extrabold leading-tight tracking-tight text-slate-900">
+                Как вас зовут?
+              </h1>
+              <p className="mt-3 text-[15px] leading-relaxed text-slate-600">
+                Введите имя и фамилию одной строкой. Под этим именем вас будет видно в списке людей и в
+                отметках уборки.
+              </p>
+              <RegistrationNameForm
+                registrationToken={registrationToken}
+                onAuthenticated={finishLogin}
+                onFatal={setAccessDenied}
+                onBack={() => setRegistrationToken(null)}
+              />
+            </>
+          ) : (
+            <>
+              <p className="eyebrow">Офис-бот</p>
+              <h1 className="mt-2 text-[34px] font-extrabold leading-[1.1] tracking-tight text-slate-900">
+                Уборка офиса —<br />
+                под контролем
+              </h1>
+              <p className="mt-3 text-[15px] leading-relaxed text-slate-600">
+                Чек-лист дня, напоминания сотрудникам и история уборок в одном месте.
+              </p>
+              <div className="card mt-8 p-5">
+                <p className="text-base font-semibold text-slate-900">Вход для сотрудников</p>
+                <p className="mb-4 mt-1 text-sm leading-relaxed text-slate-500">
+                  Войти может тот, кто уже есть в списке людей, или тот, кто открыл действующее приглашение.
+                  Одноразовая ссылка откроет бота — нажмите в нём Start.
+                </p>
+                <TelegramDeepLinkLogin
+                  onAuthenticated={finishLogin}
+                  onRegistrationRequired={setRegistrationToken}
+                  onAccessDenied={setAccessDenied}
+                />
+              </div>
+            </>
+          )}
         </div>
         <p className="text-center text-xs text-slate-400">
           Все даты и время — по часовому поясу компании.
@@ -104,13 +175,8 @@ export function LoginPage() {
 
 export function InvitePage({ token }: { token: string }) {
   const queryClient = useQueryClient()
-  const toast = useToast()
   const navigate = useNavigate()
-  const [busy, setBusy] = useState(false)
   const [registrationToken, setRegistrationToken] = useState<string | null>(null)
-  const [fullName, setFullName] = useState('')
-  const [nameError, setNameError] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const [fatal, setFatal] = useState<string | null>(null)
 
   const inviteQuery = useQuery({
@@ -127,67 +193,9 @@ export function InvitePage({ token }: { token: string }) {
     }
   }, [inviteQuery.error])
 
-  async function handleTelegram(payload: { init_data?: string; widget?: Record<string, unknown> }) {
-    if (busy) return
-    setBusy(true)
-    setError(null)
-    try {
-      const result = await api<TelegramAuthResult>('/auth/telegram', {
-        method: 'POST',
-        body: { ...payload, invite_token: token },
-      })
-      if (result.status === 'authenticated') {
-        queryClient.setQueryData(['me'], result.user)
-        navigate('/')
-      } else {
-        setRegistrationToken(result.registration_token)
-        setFullName('')
-        setNameError(null)
-      }
-    } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.network) {
-          toast.push('Нет связи, изменение не сохранено', 'error')
-        } else if (err.status === 410) {
-          setFatal(err.message)
-        } else {
-          setError(err.message)
-        }
-      } else {
-        toast.push('Нет связи, изменение не сохранено', 'error')
-      }
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function submitName(event: FormEvent) {
-    event.preventDefault()
-    if (busy || !registrationToken) return
-    setBusy(true)
-    setNameError(null)
-    try {
-      const result = await api<{ status: string; user: Me }>('/auth/register', {
-        method: 'POST',
-        body: { registration_token: registrationToken, full_name: fullName },
-      })
-      queryClient.setQueryData(['me'], result.user)
-      navigate('/')
-    } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.network) {
-          toast.push('Нет связи, изменение не сохранено', 'error')
-        } else if (err.status === 410) {
-          setFatal(err.message)
-        } else {
-          setNameError(err.message)
-        }
-      } else {
-        toast.push('Нет связи, изменение не сохранено', 'error')
-      }
-    } finally {
-      setBusy(false)
-    }
+  function finishLogin(user: Me) {
+    queryClient.setQueryData(['me'], user)
+    navigate('/')
   }
 
   if (fatal) return <CenteredMessage message={fatal} />
@@ -222,21 +230,19 @@ export function InvitePage({ token }: { token: string }) {
                 Добро пожаловать<br />в команду
               </h1>
               <p className="mt-3 text-[15px] leading-relaxed text-slate-600">
-                Войдите через Telegram, чтобы присоединиться к сотрудникам офиса. После входа нужно будет
-                указать имя и фамилию одной строкой.
+                Войдите через Telegram, чтобы присоединиться к сотрудникам офиса. Откроется бот «Офис-бот»:
+                нажмите в нём Start. После входа нужно будет указать имя и фамилию одной строкой.
               </p>
               <div className="card mt-7 p-5">
-                <TelegramAuthButton busy={busy} onAuth={handleTelegram} />
-                <FieldError message={error} />
-                {error && (
-                  <button
-                    type="button"
-                    className="btn-ghost mt-2 w-full"
-                    onClick={() => setError(null)}
-                  >
-                    Попробовать снова
-                  </button>
-                )}
+                <TelegramDeepLinkLogin
+                  inviteToken={token}
+                  onAuthenticated={finishLogin}
+                  onRegistrationRequired={(value) => {
+                    setRegistrationToken(value)
+                  }}
+                  onAccessDenied={setFatal}
+                  onInviteExpired={setFatal}
+                />
               </div>
             </>
           ) : (
@@ -249,39 +255,12 @@ export function InvitePage({ token }: { token: string }) {
                 Введите имя и фамилию одной строкой. Под этим именем вас будет видно в списке людей и в
                 отметках уборки.
               </p>
-              <form className="card mt-7 p-5" onSubmit={submitName} noValidate>
-                <label className="label" htmlFor="full-name">
-                  Имя и фамилия
-                </label>
-                <input
-                  id="full-name"
-                  className="input"
-                  autoFocus
-                  autoComplete="name"
-                  value={fullName}
-                  onChange={(event) => {
-                    setFullName(event.target.value)
-                    if (nameError) setNameError(null)
-                  }}
-                  placeholder="Например: Иван Петров"
-                />
-                <FieldError message={nameError} />
-                <p className="mt-1.5 text-xs text-slate-500">От 2 до 60 символов, одной строкой.</p>
-                <button type="submit" className="btn-primary mt-5 w-full py-3.5" disabled={busy}>
-                  {busy ? 'Сохраняем…' : 'Продолжить'}
-                </button>
-                <button
-                  type="button"
-                  className="btn-ghost mt-2 w-full"
-                  disabled={busy}
-                  onClick={() => {
-                    setRegistrationToken(null)
-                    setNameError(null)
-                  }}
-                >
-                  Назад
-                </button>
-              </form>
+              <RegistrationNameForm
+                registrationToken={registrationToken}
+                onAuthenticated={finishLogin}
+                onFatal={setFatal}
+                onBack={() => setRegistrationToken(null)}
+              />
             </>
           )}
         </div>

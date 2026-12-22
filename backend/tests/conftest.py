@@ -27,6 +27,13 @@ os.environ["INITIAL_ADMIN_GRANT_CLEANING_RESPONSIBLE"] = "true"
 os.environ["RATE_LIMIT_ENABLED"] = "false"
 os.environ["COMPANY_TIMEZONE"] = "Europe/Moscow"
 os.environ["LOG_DIR"] = "logs_test"
+# Не наследовать реальные прокси/Google-настройки из рабочего .env.
+for _key in ("TELEGRAM_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+    os.environ[_key] = ""
+os.environ["GOOGLE_CALENDAR_ID"] = ""
+os.environ["GOOGLE_SERVICE_ACCOUNT_FILE"] = ""
+os.environ["TELEGRAM_LOGIN_TTL_SECONDS"] = "600"
+os.environ["TELEGRAM_HEALTH_TIMEOUT_SECONDS"] = "3"
 
 import httpx
 import pytest

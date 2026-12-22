@@ -5,15 +5,17 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.constants import BOT_CONNECT_PREFIX, EXECUTOR_INVITE_PREFIX
+from app.core.constants import BOT_CONNECT_PREFIX, EXECUTOR_INVITE_PREFIX, LOGIN_LINK_PREFIX
 from app.core.security import hash_token
 from app.core.timeutils import now_utc
 from app.models import BotConnectToken, User
+from app.services.auth import confirm_telegram_login
 from app.services.executors import handle_executor_name_message, handle_executor_start
 
 BOT_HELP_TEXT = (
-    "Здравствуйте! Этот бот присылает напоминания об уборке офиса. "
-    "Подключить его можно в профиле на сайте кнопкой «Подключить бота»."
+    "Здравствуйте! Это «Офис-бот» — напоминания об уборке офиса. "
+    "Чтобы войти, нажмите «Войти через Telegram» на сайте и откройте полученную ссылку. "
+    "Напоминания сотрудникам приходят после нажатия «Подключить бота» в профиле."
 )
 BOT_CONNECTED_TEXT = "Бот подключён. Теперь вы будете получать сообщения."
 BOT_CONNECT_INVALID = (
@@ -29,9 +31,20 @@ async def handle_bot_start(
     telegram_chat_id: int,
     *,
     now: datetime | None = None,
+    telegram_username: str | None = None,
 ) -> str:
     now = now or now_utc()
     payload = (payload or "").strip()
+    if payload.startswith(LOGIN_LINK_PREFIX):
+        token = payload[len(LOGIN_LINK_PREFIX):]
+        return await confirm_telegram_login(
+            db,
+            token,
+            telegram_user_id=telegram_user_id,
+            telegram_chat_id=telegram_chat_id,
+            telegram_username=telegram_username,
+            now=now,
+        )
     if payload.startswith(EXECUTOR_INVITE_PREFIX):
         token = payload[len(EXECUTOR_INVITE_PREFIX):]
         return await handle_executor_start(

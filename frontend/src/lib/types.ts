@@ -225,6 +225,22 @@ export type TelegramAuthResult =
   | { status: 'authenticated'; user: Me }
   | { status: 'registration_required'; registration_token: string }
 
+export interface TelegramLoginLinkResponse {
+  status: 'pending'
+  token: string
+  url: string
+  tg_url: string
+  bot_username: string
+  expires_at: string
+  expires_in_seconds: number
+  poll_interval_ms: number
+}
+
+export type TelegramLoginPollResponse =
+  | { status: 'pending'; expires_at: string }
+  | { status: 'authenticated'; user: Me }
+  | { status: 'registration_required'; registration_token: string }
+
 export interface LinkMessageResponse {
   state: string
   message?: string

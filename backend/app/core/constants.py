@@ -71,3 +71,19 @@ KIND_EXECUTOR_REISSUE = "executor_reissue"
 
 EXECUTOR_INVITE_PREFIX = "exec_"
 BOT_CONNECT_PREFIX = "connect_"
+LOGIN_LINK_PREFIX = "login_"
+
+# Deep-link вход через бота (одноразовая ссылка).
+LOGIN_STATUS_PENDING = "pending"
+LOGIN_STATUS_CONFIRMED = "confirmed"
+LOGIN_STATUS_CONSUMED = "consumed"
+LOGIN_STATUS_CANCELLED = "cancelled"
+LOGIN_STATUS_EXPIRED = "expired"
+LOGIN_STATUS_DENIED = "denied"
+
+MSG_LOGIN_CONFIRMED = "Вход подтверждён. Вернитесь на сайт — страница обновится автоматически."
+MSG_LOGIN_LINK_INVALID = "Ссылка для входа недействительна. Получите новую на сайте."
+MSG_LOGIN_LINK_USED = "Ссылка для входа уже использована. Получите новую на сайте."
+MSG_LOGIN_LINK_EXPIRED = "Ссылка для входа истекла. Получите новую на сайте."
+MSG_LOGIN_LINK_CANCELLED = "Ссылка для входа отменена. Получите новую на сайте."
+MSG_TELEGRAM_LOGIN_NOT_CONFIGURED = "Вход через Telegram не настроен."

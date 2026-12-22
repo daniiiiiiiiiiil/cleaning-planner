@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -25,6 +26,18 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_bot_username: str = ""
     telegram_auth_max_age_seconds: int = 300
+    # Вход по одноразовой deep-link ссылке в бота (основной путь, не зависит от telegram.org).
+    telegram_login_ttl_seconds: int = 600
+    telegram_login_poll_interval_ms: int = 2000
+
+    # Прокси для исходящих запросов к Telegram. Приоритет: TELEGRAM_PROXY, затем
+    # HTTPS_PROXY, HTTP_PROXY, ALL_PROXY. Секреты в URL не логируются.
+    telegram_proxy: str = ""
+    https_proxy: str = ""
+    http_proxy: str = ""
+    all_proxy: str = ""
+    telegram_health_timeout_seconds: float = 10.0
+    google_health_timeout_seconds: float = 8.0
 
     initial_admin_telegram_id: int | None = None
     initial_admin_full_name: str = ""
@@ -66,7 +79,18 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+        """Явные origins из CORS_ORIGINS + origin из PUBLIC_BASE_URL (с портом)."""
+        items: list[str] = []
+        for item in self.cors_origins.split(","):
+            value = item.strip().rstrip("/")
+            if value and value not in items:
+                items.append(value)
+        base = urlsplit(self.public_base_url.strip())
+        if base.scheme and base.netloc:
+            origin = f"{base.scheme}://{base.netloc}"
+            if origin not in items:
+                items.append(origin)
+        return items
 
     @property
     def telegram_bot_id(self) -> int | None:

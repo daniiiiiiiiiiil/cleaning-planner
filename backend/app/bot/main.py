@@ -2,15 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 
-from aiogram import Bot, Dispatcher, F, Router
-from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram import Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import Message
 
 from app.config import settings
 from app.core.logging import configure_logging
+from app.core.telegram_network import (
+    check_telegram_connectivity,
+    create_telegram_bot,
+    mask_proxy_url,
+    resolve_telegram_proxy,
+)
 from app.db import SessionLocal
 from app.services.bot_actions import handle_bot_start, handle_bot_text
 from app.services.jobs import touch_heartbeat
@@ -30,6 +34,7 @@ async def on_start(message: Message, command: CommandObject) -> None:
             command.args or "",
             message.from_user.id,
             message.chat.id,
+            telegram_username=message.from_user.username,
         )
 
     await message.answer(reply)
@@ -58,7 +63,7 @@ async def on_text(message: Message) -> None:
         await message.answer(reply)
 
 
-async def heartbeat_loop() -> None:
+async def heartbeat_loop(extra_details: dict | None = None) -> None:
     while True:
         try:
             async with SessionLocal() as db:
@@ -67,6 +72,7 @@ async def heartbeat_loop() -> None:
                     "bot",
                     details={
                         "username": settings.telegram_bot_username,
+                        **(extra_details or {}),
                     },
                 )
         except Exception:  # noqa: BLE001
@@ -101,30 +107,43 @@ async def main() -> None:
 
             await asyncio.sleep(30)
 
-    # Получаем адрес HTTP-прокси из переменной окружения.
-    proxy_url = os.getenv("TELEGRAM_PROXY", "").strip()
+    # Прокси: TELEGRAM_PROXY, затем HTTPS_PROXY / HTTP_PROXY / ALL_PROXY.
+    proxy_url = resolve_telegram_proxy()
 
     if proxy_url:
-        logger.info("Telegram proxy enabled: %s", proxy_url)
+        logger.info("Telegram proxy enabled: %s", mask_proxy_url(proxy_url))
     else:
-        logger.warning(
-            "TELEGRAM_PROXY не задан — бот работает без прокси"
+        logger.warning("TELEGRAM_PROXY/HTTPS_PROXY не заданы — бот работает без прокси")
+
+    connectivity = await check_telegram_connectivity(token=token, proxy_url=proxy_url)
+    if connectivity.ok and connectivity.status == "ok":
+        logger.info(
+            "Telegram API доступен%s: @%s (%s мс)",
+            f" через прокси {connectivity.proxy}" if connectivity.proxy else "",
+            connectivity.bot_username or settings.telegram_bot_username,
+            connectivity.latency_ms,
+        )
+    else:
+        logger.error(
+            "Telegram API недоступен (статус %s): %s. Проверьте TELEGRAM_PROXY/HTTPS_PROXY, "
+            "контейнер ap-proxy и VPN/исходящий прокси хоста.",
+            connectivity.status,
+            connectivity.detail,
         )
 
-    # Настраиваем HTTP-прокси непосредственно для aiogram.
-    session = AiohttpSession(
-        proxy=proxy_url or None,
-    )
-
-    bot = Bot(
-        token=token,
-        session=session,
-    )
-
+    bot = create_telegram_bot(token, proxy_url)
     dispatcher = Dispatcher()
     dispatcher.include_router(router)
 
-    heartbeat = asyncio.create_task(heartbeat_loop())
+    heartbeat = asyncio.create_task(
+        heartbeat_loop(
+            {
+                "telegram_ok": connectivity.ok,
+                "telegram_status": connectivity.status,
+                "telegram_proxy": connectivity.proxy,
+            }
+        )
+    )
 
     try:
         logger.info("Telegram bot starting...")

@@ -7,6 +7,16 @@ x-app-env: &app-env
   TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
   TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
   TELEGRAM_AUTH_MAX_AGE_SECONDS: ${TELEGRAM_AUTH_MAX_AGE_SECONDS:-300}
+  TELEGRAM_LOGIN_TTL_SECONDS: ${TELEGRAM_LOGIN_TTL_SECONDS:-600}
+  TELEGRAM_LOGIN_POLL_INTERVAL_MS: ${TELEGRAM_LOGIN_POLL_INTERVAL_MS:-2000}
+  TELEGRAM_HEALTH_TIMEOUT_SECONDS: ${TELEGRAM_HEALTH_TIMEOUT_SECONDS:-10}
+  GOOGLE_HEALTH_TIMEOUT_SECONDS: ${GOOGLE_HEALTH_TIMEOUT_SECONDS:-8}
+  # Пустое значение в .env (TELEGRAM_PROXY=) отключает прокси.
+  TELEGRAM_PROXY: ${TELEGRAM_PROXY-http://ap-proxy:8080}
+  # Fallback-прокси, если TELEGRAM_PROXY пуст; передаются и API для health-проверки.
+  HTTPS_PROXY: ${HTTPS_PROXY:-}
+  HTTP_PROXY: ${HTTP_PROXY:-}
+  ALL_PROXY: ${ALL_PROXY:-}
   INITIAL_ADMIN_TELEGRAM_ID: ${INITIAL_ADMIN_TELEGRAM_ID:-}
   INITIAL_ADMIN_FULL_NAME: ${INITIAL_ADMIN_FULL_NAME:-Администратор Офиса}
   INITIAL_ADMIN_ENABLED: ${INITIAL_ADMIN_ENABLED:-true}
@@ -93,7 +103,7 @@ services:
     restart: unless-stopped
     command:
       - "-L=http://:8080"
-      - "-F=socks5://host.docker.internal:10808"
+      - "-F=${AP_PROXY_UPSTREAM:-socks5://host.docker.internal:10808}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
@@ -107,7 +117,6 @@ services:
     restart: unless-stopped
     environment:
       <<: *app-env
-      TELEGRAM_PROXY: http://ap-proxy:8080
     command: python -m app.bot.main
     depends_on:
       api:
@@ -125,11 +134,14 @@ services:
     build:
       context: ./backend
     restart: unless-stopped
-    environment: *app-env
+    environment:
+      <<: *app-env
     command: python -m app.scheduler.main
     depends_on:
       api:
         condition: service_healthy
+      ap-proxy:
+        condition: service_started
     volumes:
       - ./logs:/app/logs
       - ./secrets:/app/secrets:ro
@@ -145,12 +157,13 @@ services:
     environment:
       TLS_SAN: ${TLS_SAN:-DNS:localhost,IP:127.0.0.1}
       TLS_CN: ${TLS_CN:-localhost}
+      HTTP_ONLY: ${HTTP_ONLY:-false}
     depends_on:
       api:
         condition: service_healthy
     ports:
-      - "80:80"
-      - "443:443"
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
     volumes:
       - ./certs:/etc/nginx/certs
 

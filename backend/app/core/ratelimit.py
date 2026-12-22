@@ -28,11 +28,17 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if not settings.rate_limit_enabled or request.method == "OPTIONS":
             return await call_next(request)
         path = request.url.path
-        if path in ("/api/health", "/health") or path.startswith("/docs") or path.startswith("/openapi"):
+        if (
+            path.startswith("/api/health")
+            or path == "/health"
+            or path.startswith("/docs")
+            or path.startswith("/openapi")
+        ):
             return await call_next(request)
         is_auth = (
             path.startswith("/api/auth/telegram")
             or path.startswith("/api/auth/register")
+            or (path == "/api/auth/login-link" and request.method == "POST")
             or path.startswith("/api/public/invitations")
         )
         bucket = "auth" if is_auth else "general"

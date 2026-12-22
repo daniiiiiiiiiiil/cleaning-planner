@@ -12,6 +12,10 @@ class TelegramAuthIn(BaseModel):
     invite_token: str | None = None
 
 
+class TelegramLoginLinkIn(BaseModel):
+    invite_token: str | None = None
+
+
 class CompleteRegistrationIn(BaseModel):
     registration_token: str
     full_name: str

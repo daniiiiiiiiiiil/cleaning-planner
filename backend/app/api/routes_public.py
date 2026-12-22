@@ -13,6 +13,7 @@ from app.services.cleanings import (
     get_executor_link_view,
     update_item_via_link,
 )
+from app.services.diagnostics import collect_full_health
 
 router = APIRouter(prefix="/api", tags=["public"])
 
@@ -20,7 +21,14 @@ router = APIRouter(prefix="/api", tags=["public"])
 @router.get("/health")
 async def health(db: AsyncSession = Depends(get_db)):
     await db.execute(text("SELECT 1"))
-    return {"status": "ok"}
+    return {"status": "ok", "database": "ok"}
+
+
+@router.get("/health/full")
+async def health_full(response: Response, db: AsyncSession = Depends(get_db)):
+    """Расширенная диагностика: Telegram (через прокси), Google, календарь, outbox."""
+    response.headers["Cache-Control"] = "no-store"
+    return await collect_full_health(db)
 
 
 @router.get("/config/public")
@@ -29,6 +37,11 @@ async def public_config():
         "app_name": "Офис-бот",
         "telegram_bot_username": settings.telegram_bot_username.strip().lstrip("@"),
         "telegram_bot_id": settings.telegram_bot_id,
+        "telegram_login_enabled": bool(
+            settings.telegram_bot_username.strip() and settings.telegram_bot_token.strip()
+        ),
+        "telegram_login_ttl_seconds": settings.telegram_login_ttl_seconds,
+        "telegram_login_poll_interval_ms": settings.telegram_login_poll_interval_ms,
         "company_timezone": settings.company_timezone,
         "telegram_auth_max_age_seconds": settings.telegram_auth_max_age_seconds,
     }

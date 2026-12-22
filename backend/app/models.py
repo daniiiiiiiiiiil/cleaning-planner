@@ -105,6 +105,8 @@ class PendingRegistration(Base):
     )
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     telegram_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Заполняется при входе через deep-link бота: тогда после регистрации Chat ID уже известен.
+    telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -116,6 +118,36 @@ class TelegramAuthNonce(Base):
     digest: Mapped[str] = mapped_column(String(64), primary_key=True)
     used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class TelegramLoginRequest(Base):
+    """Одноразовая заявка на вход через deep-link бота (без Telegram Login Widget).
+
+    В БД хранится только SHA-256 токена. Статусы:
+    pending → confirmed (бот нажал Start) → consumed (сайт получил сессию/токен регистрации);
+    также cancelled (отменена) / expired / denied.
+    """
+
+    __tablename__ = "telegram_login_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)
+    invitation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("staff_invitations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
+    telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    telegram_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class BotConnectToken(Base):
@@ -399,6 +431,7 @@ __all__ = [
     "StaffInvitation",
     "PendingRegistration",
     "TelegramAuthNonce",
+    "TelegramLoginRequest",
     "BotConnectToken",
     "Executor",
     "ExecutorInvitation",

@@ -1,4 +1,3 @@
-import { useEffect } from 'react'
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom'
 import { useMeQuery } from './lib/queries'
 import { InvitePage, LoginPage } from './pages/LoginPage'
@@ -36,16 +35,6 @@ function FullScreenLoader() {
 export default function App() {
   const meQuery = useMeQuery()
   const location = useLocation()
-
-  useEffect(() => {
-    const webApp = window.Telegram?.WebApp
-    try {
-      webApp?.ready?.()
-      webApp?.expand?.()
-    } catch {
-      // вне Telegram скрипт может отсутствовать — это нормально
-    }
-  }, [])
 
   // Персональная ссылка исполнителя работает без входа и без загрузки профиля.
   if (location.pathname.startsWith('/e/')) {

@@ -13,8 +13,14 @@ from app.config import settings
 # Токены в ссылках и deep-link не должны попадать в технические логи.
 _MASK_PATTERNS = [
     re.compile(r"(?P<prefix>start=(?:exec_|connect_)?)(?P<token>[A-Za-z0-9_-]{16,})"),
-    re.compile(r"(?P<prefix>/(?:e|invite|executor-link)/)(?P<token>[A-Za-z0-9_-]{16,})"),
+    re.compile(
+        r"(?P<prefix>/(?:api/auth/login-link|e|invite|executor-link)/)(?P<token>[A-Za-z0-9_-]{16,})"
+    ),
+    # Токен бота в URL Telegram Bot API: /bot<id>:<secret>/getMe и т.п.
+    re.compile(r"(?P<prefix>/bot\d+:)(?P<token>[A-Za-z0-9_-]{10,})"),
     re.compile(r"(?P<prefix>(?:token|hash|init_data)=)(?P<token>[^\s&]+)"),
+    # Учётные данные в URL прокси: scheme://user:password@host
+    re.compile(r"(?P<prefix>://[^/\s:@]+:)(?P<token>[^@\s]+)(?=@)"),
     re.compile(r"(?P<prefix>Bearer\s+)(?P<token>[A-Za-z0-9._~+/=-]{16,})"),
 ]
 
@@ -84,3 +90,6 @@ def configure_logging(service: str) -> None:
         logger.handlers.clear()
         logger.propagate = True
     logging.getLogger("aiogram.event").setLevel(logging.WARNING)
+    # httpx/httpcore логируют URL запросов на INFO — не даём им печатать токены и шум healthcheck.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
