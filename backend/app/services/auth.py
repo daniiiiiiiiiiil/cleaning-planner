@@ -230,6 +230,7 @@ async def start_telegram_auth(
     init_data: str | None = None,
     widget: dict | None = None,
     invite_token: str | None = None,
+    bot_secret: str | None = None,
     now: datetime | None = None,
 ) -> dict:
     """Проверить данные Telegram, защититься от повтора, войти или начать регистрацию."""
@@ -238,6 +239,10 @@ async def start_telegram_auth(
         identity = verify_webapp_init_data(init_data, now=now)
     elif widget:
         identity = verify_widget_data(widget, now=now)
+    elif bot_secret:
+        from app.services.bot_login import identity_for
+
+        identity = await identity_for(db, bot_secret, now=now)
     else:
         raise ApiError(422, "Не переданы данные Telegram.")
     await _register_nonce(db, identity, now)

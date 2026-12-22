@@ -5,11 +5,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.cookies import clear_session_cookie, client_ip, set_session_cookie
 from app.api.deps import AuthContext, get_auth, request_raw_session
-from app.api.schemas import CompleteRegistrationIn, TelegramAuthIn
+from app.api.schemas import BotLoginStatusIn, CompleteRegistrationIn, TelegramAuthIn
 from app.config import settings
 from app.core.constants import ROLE_LABELS
 from app.db import get_db
 from app.models import User
+from app.services import bot_login
 from app.services.auth import (
     complete_registration,
     create_bot_connect_link,
@@ -34,6 +35,7 @@ async def telegram_auth(
         init_data=payload.init_data,
         widget=payload.widget,
         invite_token=payload.invite_token,
+        bot_secret=payload.bot_secret,
     )
     if result["status"] == "registration_required":
         return result
@@ -52,6 +54,17 @@ async def telegram_auth(
     await db.commit()
     set_session_cookie(response, raw)
     return {"status": "authenticated", "user": await user_public(db, user)}
+
+
+@router.post("/bot-login/start")
+async def bot_login_start(db: AsyncSession = Depends(get_db)):
+    return await bot_login.start(db)
+
+
+@router.post("/bot-login/status")
+async def bot_login_status(payload: BotLoginStatusIn, db: AsyncSession = Depends(get_db)):
+    request = await bot_login.get_by_secret(db, payload.secret)
+    return {"confirmed": request.telegram_user_id is not None}
 
 
 @router.post("/register")

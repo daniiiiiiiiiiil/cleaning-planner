@@ -9,7 +9,12 @@ from pydantic import BaseModel, Field
 class TelegramAuthIn(BaseModel):
     init_data: str | None = None
     widget: dict[str, Any] | None = None
+    bot_secret: str | None = None
     invite_token: str | None = None
+
+
+class BotLoginStatusIn(BaseModel):
+    secret: str
 
 
 class CompleteRegistrationIn(BaseModel):

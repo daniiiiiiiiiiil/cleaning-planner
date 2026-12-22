@@ -150,10 +150,8 @@ docker compose up --build
 
 1. Создайте бота у `@BotFather`, скопируйте токен в `TELEGRAM_BOT_TOKEN`, имя (без `@`) — в
    `TELEGRAM_BOT_USERNAME`.
-2. Для входа через Telegram Login Widget укажите домен в BotFather (`/setdomain`): локально это
-   `localhost`, если браузер открывает `https://localhost`, либо ваш публичный HTTPS-домен. Если
-   приложение открыто как Telegram Mini App, используется `Telegram.WebApp.initData` — сервер
-   проверяет его подпись, срок и одноразовость.
+2. Вход на сайте идёт через самого бота (домен и `/setdomain` не нужны). В Telegram Mini App
+   используется `Telegram.WebApp.initData`.
 3. Первый сотрудник — владелец из `.env` (`INITIAL_ADMIN_TELEGRAM_ID`). Он входит на сайте и видит
    разделы ответственного за уборку. В профиле нажмите «Подключить бота», отправьте боту Start — так
    привязывается Chat ID для напоминаний сотруднику.

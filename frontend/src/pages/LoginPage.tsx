@@ -40,7 +40,7 @@ export function LoginPage() {
   const [accessDenied, setAccessDenied] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  async function handleTelegram(payload: { init_data?: string; widget?: Record<string, unknown> }) {
+  async function handleTelegram(payload: { init_data?: string; bot_secret?: string }) {
     if (busy) return
     setBusy(true)
     setError(null)
@@ -127,7 +127,7 @@ export function InvitePage({ token }: { token: string }) {
     }
   }, [inviteQuery.error])
 
-  async function handleTelegram(payload: { init_data?: string; widget?: Record<string, unknown> }) {
+  async function handleTelegram(payload: { init_data?: string; bot_secret?: string }) {
     if (busy) return
     setBusy(true)
     setError(null)

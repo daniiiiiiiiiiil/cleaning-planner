@@ -7,11 +7,12 @@ import os
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.config import settings
 from app.core.logging import configure_logging
 from app.db import SessionLocal
+from app.services import bot_login
 from app.services.bot_actions import handle_bot_start, handle_bot_text
 from app.services.jobs import touch_heartbeat
 
@@ -24,6 +25,18 @@ async def on_start(message: Message, command: CommandObject) -> None:
     if message.from_user is None:
         return
 
+    payload = (command.args or "").strip()
+    if payload.startswith(bot_login.LOGIN_PREFIX):
+        code = payload[len(bot_login.LOGIN_PREFIX):]
+        button = InlineKeyboardButton(text="Да, это я", callback_data="login:" + code)
+        await message.answer(
+            "Войти на сайт под вашим аккаунтом?\n"
+            "Нажимайте, только если вы сами сейчас начали вход. "
+            "Если ссылку вам кто-то прислал, ничего не нажимайте.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
+        )
+        return
+
     async with SessionLocal() as db:
         reply = await handle_bot_start(
             db,
@@ -33,6 +46,19 @@ async def on_start(message: Message, command: CommandObject) -> None:
         )
 
     await message.answer(reply)
+
+
+@router.callback_query(F.data.startswith("login:"))
+async def on_login_confirm(callback: CallbackQuery) -> None:
+    code = callback.data.removeprefix("login:")
+    async with SessionLocal() as db:
+        ok = await bot_login.confirm(db, code, callback.from_user.id, callback.from_user.username)
+
+    await callback.answer()
+    if callback.message:
+        await callback.message.edit_text(
+            "Готово, вернитесь на сайт." if ok else bot_login.MSG_EXPIRED
+        )
 
 
 @router.message(Command("help"))
