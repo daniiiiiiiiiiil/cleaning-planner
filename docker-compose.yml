@@ -33,6 +33,11 @@ x-app-env: &app-env
   CORS_ORIGINS: ${CORS_ORIGINS:-https://localhost}
 
 services:
+
+  # ============================================================
+  # PostgreSQL
+  # ============================================================
+
   db:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -47,6 +52,10 @@ services:
       interval: 5s
       timeout: 5s
       retries: 12
+
+  # ============================================================
+  # Backend API
+  # ============================================================
 
   api:
     build:
@@ -64,23 +73,53 @@ services:
       - ./logs:/app/logs
       - ./secrets:/app/secrets:ro
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
       interval: 5s
       timeout: 5s
       retries: 24
       start_period: 5s
 
+  # ============================================================
+  # SOCKS5 -> HTTP Proxy
+  # ============================================================
+
+  ap-proxy:
+    image: ginuerzh/gost
+    container_name: office-cleaning-proxy
+    restart: unless-stopped
+    command:
+      - "-L=http://:8080"
+      - "-F=socks5://host.docker.internal:10808"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # ============================================================
+  # Telegram Bot
+  # ============================================================
+
   bot:
     build:
       context: ./backend
     restart: unless-stopped
-    environment: *app-env
+    environment:
+      <<: *app-env
+      TELEGRAM_PROXY: http://ap-proxy:8080
     command: python -m app.bot.main
     depends_on:
       api:
         condition: service_healthy
+      ap-proxy:
+        condition: service_started
     volumes:
       - ./logs:/app/logs
+
+  # ============================================================
+  # Scheduler
+  # ============================================================
 
   scheduler:
     build:
@@ -94,6 +133,10 @@ services:
     volumes:
       - ./logs:/app/logs
       - ./secrets:/app/secrets:ro
+
+  # ============================================================
+  # Frontend + Nginx
+  # ============================================================
 
   web:
     build:
@@ -110,6 +153,10 @@ services:
       - "443:443"
     volumes:
       - ./certs:/etc/nginx/certs
+
+  # ============================================================
+  # PostgreSQL Backup
+  # ============================================================
 
   backup:
     image: postgres:16-alpine
@@ -133,6 +180,10 @@ services:
         condition: service_healthy
       api:
         condition: service_healthy
+
+# ==============================================================
+# Volumes
+# ==============================================================
 
 volumes:
   pgdata:
