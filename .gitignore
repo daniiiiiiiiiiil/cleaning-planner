@@ -1,0 +1,35 @@
+# Секреты и локальные данные
+.env
+.pgdata/
+.venv/
+.tools/
+.tmp/
+.npm-cache/
+.ui-test/
+**/logs_dev/
+logs_test/
+backend/logs_test/
+*.pyc
+__pycache__/
+.pytest_cache/
+*.egg-info/
+
+# Логи и бэкапы
+logs/**/*.log*
+backups/*.dump
+backups/*.part
+certs/*.crt
+certs/*.key
+certs/*.pem
+secrets/*.json
+secrets/*.pem
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/*.tsbuildinfo
+
+# Прочее
+.DS_Store
+Thumbs.db
