@@ -109,7 +109,6 @@ async def handle_executor_start(
     if (
         invitation is None
         or invitation.completed_at is not None
-        or invitation.started_at is not None
         or invitation.expires_at <= now
     ):
         return MSG_INVITE_EXPIRED
@@ -118,6 +117,11 @@ async def handle_executor_start(
     ).scalar_one_or_none()
     if existing is not None:
         return "Этот Telegram уже привязан к исполнителю."
+    # Start до ввода имени не расходует приглашение. Повторный/параллельный
+    # Start тем же Telegram снова показывает подсказку; незавершённую заявку
+    # можно «переоткрыть» с другого Telegram (привязка идёт по последнему
+    # Start), а прежнему человеку её текст уже не завершит. used-состояние —
+    # только completed_at после успешного ввода имени.
     invitation.started_at = now
     invitation.telegram_user_id = telegram_user_id
     invitation.telegram_chat_id = telegram_chat_id
@@ -149,6 +153,8 @@ async def handle_executor_name_message(
     ).scalar_one_or_none()
     if invitation is None:
         return None
+    if invitation.expires_at <= now:
+        return MSG_INVITE_EXPIRED
     cleaned = (text or "").strip()
     if len(cleaned) < 2 or len(cleaned) > 60:
         return "Имя: от 2 до 60 символов"

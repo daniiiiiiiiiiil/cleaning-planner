@@ -92,14 +92,6 @@ async def handle_staff_start(
         or _as_utc(invitation.expires_at) <= now
     ):
         return MSG_INVITE_EXPIRED
-    # Ссылку уже открыл другой Telegram — она одноразовая.
-    if (
-        invitation.started_at is not None
-        and invitation.telegram_user_id is not None
-        and invitation.telegram_user_id != telegram_user_id
-    ):
-        return MSG_INVITE_EXPIRED
-
     existing = await _user_by_telegram(db, telegram_user_id)
     if existing is not None:
         await _connect_and_consume(
@@ -115,6 +107,12 @@ async def handle_staff_start(
             return MSG_ACCESS_ONLY_STAFF
         return _site_message("Бот подключён. Вы уже зарегистрированы.")
 
+    # Пока имя не введено, приглашение НЕ считается использованным. Повторный
+    # Start тем же Telegram просто снова показывает подсказку (таймер/сообщение
+    # могли потеряться). Если ссылку передумал открывать другой человек, он
+    # перехватывает незавершённую заявку; старый Telegram после этого уже не
+    # сможет завершить её своим текстом. Одноразовость фиксируется в used_at
+    # только после успешного ввода имени.
     invitation.started_at = now
     invitation.telegram_user_id = telegram_user_id
     invitation.telegram_chat_id = telegram_chat_id

@@ -44,10 +44,10 @@ async def test_executor_registration_link_is_one_time_and_expires(client):
         reply = await handle_bot_start(db, f"exec_{raw}", 900001, 900001)
     assert "Введите имя" in reply
 
-    # Ссылка уже использована нажатием Start — повторно не действует
+    # Start до ввода имени не расходует приглашение: повторный Start снова просит имя
     async with SessionLocal() as db:
         reply = await handle_bot_start(db, f"exec_{raw}", 900001, 900001)
-    assert reply == MSG_INVITE_EXPIRED
+    assert "Введите имя" in reply
 
     # Неверное имя не создаёт исполнителя
     async with SessionLocal() as db:
@@ -68,6 +68,10 @@ async def test_executor_registration_link_is_one_time_and_expires(client):
         assert executor.telegram_chat_id == 900001
         invitation = (await db.execute(select(ExecutorInvitation))).scalars().first()
         assert invitation.completed_at is not None and invitation.executor_id == executor.id
+
+    # После успешного ввода имени ссылка действительно одноразовая.
+    async with SessionLocal() as db:
+        assert await handle_bot_start(db, f"exec_{raw}", 900001, 900001) == MSG_INVITE_EXPIRED
 
     # Имя исполнителя не повторяется; чужой Telegram с тем же именем получит отказ
     r = await client.post("/api/executors/invitations")

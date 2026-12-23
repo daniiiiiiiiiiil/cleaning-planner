@@ -20,7 +20,7 @@ $env:TEST_DATABASE_URL='postgresql+psycopg://office:office@127.0.0.1:55432/offic
 .\.venv\Scripts\python.exe -m pytest backend\tests -q -p no:cacheprovider
 ```
 
-Результат последнего запуска (раунд 3): **60 passed** (262.49 s; предыдущий прогон 116.79 s). Тесты используют только БД, имя которой
+Результат последнего запуска (раунд 4): **63 passed** (53.66 s). Тесты используют только БД, имя которой
 оканчивается на `_test`; conftest принудительно подставляет `TEST_DATABASE_URL` и проверяет это имя.
 Каждый тест начинает с TRUNCATE + идемпотентный bootstrap первого администратора.
 
@@ -278,3 +278,57 @@ PostgreSQL 18; в compose используется PostgreSQL 16, где `pg_dum
 - **Непроверенное в этом раунде:** реальная доставка сообщений Telegram при поднятом SOCKS, реальная
   запись Google Calendar, ручной визуальный просмотр на физическом телефоне/планшете (адаптив
   проверен CSS-классами и Playwright viewport 390×844).
+
+## Раунд 4: разбор жалобы «иногда приглашение не действует»
+
+### Что показали живые данные
+
+- Скриншот пользователя «Приглашение больше не действует» был в 15:44 UTC. В логе основного
+  `bot` за этот период — непрерывные `aiogram.dispatcher` ERROR
+  `TelegramConflictError: Conflict: terminated by other getUpdates request; make sure that only one
+  bot instance is running`, начиная с 14:56 UTC. Локально в этот момент был ровно один
+  контейнер/один Python-процесс бота; `getWebhookInfo` показал `url` пустой (webhook не установлен).
+  При остановленном нашем `bot` отдельный контрольный `getUpdates` сначала прошёл, а затем при
+  повторной серии из 6 запросов `timeout=5` все 6 вернули `TelegramConflictError`. После остановки
+  нашего bot, рестарта `ap-proxy` и повторного запуска bot в 16:09:02 UTC снова появился
+  `Run polling`; за последующие несколько минут новых conflict/error строк в логе нет. Это
+  доказывает перехват обновлений другим getUpdates-клиентом, а не ошибку адреса/токена/БД
+  приглашения.
+- В `staff_invitations` видно: один invite (id=2) успешно прошёл через наш bot (вероятно, в окно,
+  когда он выигрывал getUpdates), а id=3–7 остались нетронутыми (`started_at NULL`) — их `/start`
+  вообще не дошли до нашего процесса; ответы шли от другого poller-а. У executor-инвайтов также
+  большинство осталось необработанными.
+- Дополнительная проблема даже без конфликта: `/start` считался расходом ссылки. У сотрудника
+  первый `/start` закреплял заявку за Telegram (другому сразу expired), у исполнителя при
+  `started_at != NULL` любой повтор (даже тому же человеку) сразу возвращал expired. При
+  потере/повторе сообщения человек видел «Приглашение больше не действует» и не мог попасть в
+  регистрацию — повторные попытки иногда помогали только потому, что подключался другой poller.
+
+### Исправления и проверка
+
+- `staff_registration.handle_staff_start`: `/start` до ввода имени больше не расходует заявку;
+  повтор тем же Telegram снова возвращает `STAFF_NAME_PROMPT`; незавершённую заявку может
+  переоткрыть другой Telegram (привязка переходит по последнему Start), после чего текст старого
+  Telegram уже не создаёт пользователя. `used_at` ставится только после успешного ввода имени.
+- `executors.handle_executor_start`: то же для `exec_…` (повтор и takeover до `completed_at`);
+  `completed_at`/использованная ссылка по-прежнему дают `MSG_INVITE_EXPIRED`. В
+  `handle_executor_name_message` добавлена проверка `expires_at <= now` — после истечения 7 дней
+  имя уже не регистрирует исполнителя. `handle_as_tasks=False` в основном `start_polling`
+  означает последовательную обработку `/start` и следующего сообщения.
+- `TelegramConflictLogFilter` на `aiogram.dispatcher`: внутренний бесконечный retry aiogram
+  теперь сопровождается понятной строкой `app.bot`: «Бот с этим токеном уже запущен в другом
+  месте. Остановите другой экземпляр бота или укажите другой TELEGRAM_BOT_TOKEN.» (не чаще раза в
+  минуту). В живом логе 16:06 UTC эта строка появилась; прежний внешний try/except до реального
+  исключения не доходил, что подтверждено исходником aiogram 3.34 `_listen_updates`.
+- **63 passed** (`pytest tests -o addopts='' -q`, 53.66 с). Новые регрессии:
+  `test_staff_start_can_retry_and_take_over_unfinished_invitation`,
+  `test_executor_start_can_retry_take_over_and_expiry_is_checked_on_name`,
+  `test_aiogram_conflict_filter_writes_clear_message`; обновлён старый тест
+  `test_executor_registration_link_is_one_time_and_expires` (повторный Start до имени теперь
+  снова просит имя, а после завершения — expired).
+- Миграций в этом раунде не было (схема остаётся `d4e5f6a7b8c9`), `.sh` не менялись.
+- Live-проверка: основной `docker compose up -d --build` выполнен с исправленным кодом
+  (16:06 UTC); после описанного рестарта в 16:09:02 UTC основной bot пишет `Run polling` и не
+  пишет `TelegramConflictError`/`Failed to fetch updates`; API healthy. Пользовательские
+  invite-ссылки через Telegram-клиент из этой среды не нажимались — проверены unit/DB-flow
+  (retry/takeover/expiry) и живое состояние polling.

@@ -2,19 +2,25 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from datetime import timedelta
 
 from aiogram.methods import GetMe
 from aiogram.exceptions import TelegramConflictError
 from sqlalchemy import select
 
-from app.bot.main import TELEGRAM_CONFLICT_MESSAGE, start_polling
+from app.bot.main import (
+    TELEGRAM_CONFLICT_MESSAGE,
+    TelegramConflictLogFilter,
+    start_polling,
+)
 from app.config import settings
 from app.core.constants import (
     MSG_ACCESS_ONLY_STAFF,
     ROLE_CLEANING,
 )
 from app.db import SessionLocal
-from app.models import StaffInvitation, User, UserRole
+from app.core.timeutils import now_utc
+from app.models import Executor, ExecutorInvitation, StaffInvitation, User, UserRole
 from app.services import bot_login
 from app.services.bot_actions import (
     BOT_CONNECTED_TEXT,
@@ -177,6 +183,100 @@ async def test_disabled_existing_user_is_not_enabled_by_invitation(client):
         ).scalar_one()
         assert same.is_enabled is False
         assert len((await db.execute(select(User))).scalars().all()) == 2
+
+
+async def test_staff_start_can_retry_and_take_over_unfinished_invitation(client):
+    await login_admin(client)
+    r = await client.post("/api/users/invitations", json={"invite_type": "employee"})
+    payload = _start_payload(r.json()["url"])
+
+    async with SessionLocal() as db:
+        assert "Введите имя" in await handle_bot_start(db, payload, 8301, 8301)
+        # Повторный Start /start тем же Telegram не должен говорить «не действует».
+        assert "Введите имя" in await handle_bot_start(db, payload, 8301, 8301)
+        # Пока имя не введено, ссылку можно переоткрыть с другого Telegram.
+        assert "Введите имя" in await handle_bot_start(db, payload, 8302, 8302)
+        # Старый Telegram после этого уже не завершает заявку.
+        assert await handle_bot_text(db, 8301, "Старый Открыватель") is None
+        reply = await handle_bot_text(db, 8302, "Новый Сотрудник")
+    assert "зарегистрированы" in reply
+    async with SessionLocal() as db:
+        users = (
+            await db.execute(select(User).where(User.telegram_user_id.in_([8301, 8302])))
+        ).scalars().all()
+        assert len(users) == 1
+        assert users[0].telegram_user_id == 8302
+        assert users[0].telegram_chat_id == 8302
+    async with SessionLocal() as db:
+        from app.core.constants import MSG_INVITE_EXPIRED
+
+        assert await handle_bot_start(db, payload, 8302, 8302) == MSG_INVITE_EXPIRED
+
+
+async def test_executor_start_can_retry_take_over_and_expiry_is_checked_on_name(
+    client,
+):
+    await login_admin(client)
+    r = await client.post("/api/executors/invitations")
+    raw = r.json()["url"].split("start=exec_", 1)[1]
+    async with SessionLocal() as db:
+        assert "Введите имя" in await handle_bot_start(db, f"exec_{raw}", 8401, 8401)
+        # Раньше второй Start до ввода имени уже отвечал «Приглашение не действует».
+        assert "Введите имя" in await handle_bot_start(db, f"exec_{raw}", 8401, 8401)
+        # Незавершённое приглашение можно переоткрыть с другого Telegram.
+        assert "Введите имя" in await handle_bot_start(db, f"exec_{raw}", 8402, 8402)
+        assert await handle_bot_text(db, 8401, "Старый Исполнитель") is None
+        reply = await handle_bot_text(db, 8402, "Новый Исполнитель")
+    assert "Имя сохранено" in reply
+    async with SessionLocal() as db:
+        executors = (
+            await db.execute(
+                select(Executor).where(Executor.telegram_user_id.in_([8401, 8402]))
+            )
+        ).scalars().all()
+        assert len(executors) == 1
+        assert executors[0].telegram_user_id == 8402
+        invitation = (await db.execute(select(ExecutorInvitation))).scalar_one()
+        assert invitation.completed_at is not None
+    async with SessionLocal() as db:
+        from app.core.constants import MSG_INVITE_EXPIRED
+
+        assert await handle_bot_start(db, f"exec_{raw}", 8402, 8402) == MSG_INVITE_EXPIRED
+
+    # Просроченная ссылка не должна регистрировать исполнителя даже если Start
+    # был нажат до истечения срока, а имя ввели уже после.
+    r = await client.post("/api/executors/invitations")
+    raw_late = r.json()["url"].split("start=exec_", 1)[1]
+    started_at = now_utc()
+    async with SessionLocal() as db:
+        await handle_bot_start(db, f"exec_{raw_late}", 8403, 8403, now=started_at)
+    async with SessionLocal() as db:
+        from app.core.constants import MSG_INVITE_EXPIRED
+
+        reply = await handle_bot_text(
+            db, 8403, "Поздний Исполнитель", now=started_at + timedelta(days=8)
+        )
+    assert reply == MSG_INVITE_EXPIRED
+    async with SessionLocal() as db:
+        assert (
+            await db.execute(select(Executor).where(Executor.telegram_user_id == 8403))
+        ).scalar_one_or_none() is None
+
+
+def test_aiogram_conflict_filter_writes_clear_message(caplog):
+    record = logging.LogRecord(
+        "aiogram.dispatcher",
+        logging.ERROR,
+        __file__,
+        1,
+        "Failed to fetch updates - %s: %s",
+        ("TelegramConflictError", "Conflict: terminated by other getUpdates request"),
+        None,
+    )
+    with caplog.at_level(logging.ERROR, logger="app.bot"):
+        assert TelegramConflictLogFilter().filter(record) is True
+    assert TELEGRAM_CONFLICT_MESSAGE in caplog.text
+    assert "уже запущен в другом месте" in caplog.text
 
 
 def test_ui_contract_profile_refreshes_and_connect_bot_is_plain_link():

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.session.aiohttp import AiohttpSession
@@ -23,6 +24,38 @@ TELEGRAM_CONFLICT_MESSAGE = (
     "Бот с этим токеном уже запущен в другом месте. "
     "Остановите другой экземпляр бота или укажите другой TELEGRAM_BOT_TOKEN."
 )
+
+
+class TelegramConflictLogFilter(logging.Filter):
+    """Добавить понятное сообщение к внутреннему логу aiogram о конфликте polling.
+
+    ``Dispatcher._listen_updates`` сам ловит ``TelegramConflictError`` и бесконечно
+    повторяет getUpdates, поэтому внешний try/except вокруг start_polling этот
+    конфликт не видит. Фильтр на логгере aiogram не меняет его поведение, но
+    пишет в лог понятную причину (не чаще раза в минуту, чтобы не засорять лог).
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._last_message_at = 0.0
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001
+            return True
+        if record.levelno >= logging.ERROR and "TelegramConflictError" in message:
+            now = time.monotonic()
+            if now - self._last_message_at >= 60:
+                self._last_message_at = now
+                logger.error(TELEGRAM_CONFLICT_MESSAGE)
+        return True
+
+
+def install_conflict_logging() -> None:
+    target = logging.getLogger("aiogram.dispatcher")
+    if not any(isinstance(item, TelegramConflictLogFilter) for item in target.filters):
+        target.addFilter(TelegramConflictLogFilter())
 
 
 @router.message(CommandStart())
@@ -117,13 +150,16 @@ async def heartbeat_loop() -> None:
 async def start_polling(dispatcher: Dispatcher, bot: Bot) -> None:
     """Запустить polling и объяснить конфликт второго экземпляра с тем же токеном."""
     try:
-        await dispatcher.start_polling(bot)
+        # Обрабатываем обновления последовательно: /start и следующее имя не
+        # должны гоняться друг с другом в разных asyncio-задачах.
+        await dispatcher.start_polling(bot, handle_as_tasks=False)
     except TelegramConflictError:
         logger.error(TELEGRAM_CONFLICT_MESSAGE)
 
 
 async def main() -> None:
     configure_logging("bot")
+    install_conflict_logging()
 
     token = settings.telegram_bot_token.strip()
 
