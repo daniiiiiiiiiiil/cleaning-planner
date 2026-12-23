@@ -8,10 +8,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.constants import (
+    INVITE_TYPE_CLEANING_RESPONSIBLE,
+    INVITE_TYPE_EMPLOYEE,
+    INVITE_TYPE_EXECUTOR,
+    INVITE_TYPES,
     MSG_CONFLICT,
     MSG_INVITE_EXPIRED,
     MSG_LAST_ROLE,
     MSG_NAME_EXISTS,
+    ROLE_CLEANING,
     ROLE_LABELS,
     SPECIAL_ROLES,
 )
@@ -80,12 +85,11 @@ async def get_roles(db: AsyncSession, user_id: int) -> list[str]:
     return list(rows)
 
 
-async def count_role_holders(db: AsyncSession, role: str) -> int:
-    return int(
-        (
-            await db.execute(select(func.count()).select_from(UserRole).where(UserRole.role == role))
-        ).scalar_one()
-    )
+async def count_role_holders(db: AsyncSession, role: str, *, active_only: bool = False) -> int:
+    stmt = select(func.count()).select_from(UserRole).where(UserRole.role == role)
+    if active_only:
+        stmt = stmt.join(User, User.id == UserRole.user_id).where(User.is_enabled.is_(True))
+    return int((await db.execute(stmt)).scalar_one())
 
 
 async def list_users(db: AsyncSession) -> list[dict]:
@@ -96,15 +100,28 @@ async def list_users(db: AsyncSession) -> list[dict]:
 
 
 async def create_staff_invitation(
-    db: AsyncSession, actor: User, *, now: datetime | None = None
+    db: AsyncSession,
+    actor: User,
+    *,
+    invite_type: str = INVITE_TYPE_EMPLOYEE,
+    now: datetime | None = None,
 ) -> dict:
     now = now or now_utc()
+    if invite_type not in INVITE_TYPES:
+        raise ApiError(422, "Тип приглашения: выберите сотрудника, ответственного за уборку или исполнителя")
     actor_roles = await get_roles(db, actor.id)
-    if not any(r in SPECIAL_ROLES for r in actor_roles):
+    if invite_type == INVITE_TYPE_EMPLOYEE and not any(r in SPECIAL_ROLES for r in actor_roles):
         raise ApiError(403, "Приглашать сотрудников может обладатель особой роли.")
+    if invite_type != INVITE_TYPE_EMPLOYEE and ROLE_CLEANING not in actor_roles:
+        raise ApiError(403, "Ссылку этого типа может создать только ответственный за уборку.")
+    if invite_type == INVITE_TYPE_EXECUTOR:
+        from app.services.executors import create_executor_invitation
+
+        return await create_executor_invitation(db, actor.id, now=now)
     raw = new_token()
     invitation = StaffInvitation(
         token_hash=hash_token(raw),
+        role_code=ROLE_CLEANING if invite_type == INVITE_TYPE_CLEANING_RESPONSIBLE else None,
         created_by_user_id=actor.id,
         created_at=now,
         expires_at=now + timedelta(days=settings.staff_invitation_ttl_days),
@@ -113,6 +130,8 @@ async def create_staff_invitation(
     await db.commit()
     return {
         "url": invite_link(raw),
+        "invite_type": invite_type,
+        "role_code": invitation.role_code,
         "expires_at": invitation.expires_at.isoformat(),
         "ttl_days": settings.staff_invitation_ttl_days,
     }
@@ -185,10 +204,12 @@ async def set_special_role(
     target_roles = await get_roles(db, target.id)
     has_role = role in target_roles
     if enabled and not has_role:
+        if not target.is_enabled:
+            raise ApiError(409, "Нельзя выдать особую роль отключённому человеку.")
         db.add(UserRole(user_id=target.id, role=role, created_at=now_utc()))
     elif not enabled and has_role:
-        holders = await count_role_holders(db, role)
-        if holders <= 1:
+        active_holders = await count_role_holders(db, role, active_only=True)
+        if target.is_enabled and active_holders <= 1:
             raise ApiError(409, MSG_LAST_ROLE)
         await db.execute(delete(UserRole).where(UserRole.user_id == target.id, UserRole.role == role))
     target.version += 1
@@ -206,13 +227,15 @@ async def assign_first_role_system(
         raise ApiError(403, "Доступно только системному администратору.")
     if role not in SPECIAL_ROLES:
         raise ApiError(422, "Неизвестная роль.")
-    if await count_role_holders(db, role) > 0:
+    if await count_role_holders(db, role, active_only=True) > 0:
         raise ApiError(409, "Роль уже назначена. Изменять её может только обладатель роли.")
     target = (await db.execute(select(User).where(User.id == target_id).with_for_update())).scalar_one_or_none()
     if target is None:
         raise ApiError(404, "Человек не найден.")
     if target.version != expected_version:
         raise ApiError(409, MSG_CONFLICT)
+    if not target.is_enabled:
+        raise ApiError(409, "Нельзя выдать особую роль отключённому человеку.")
     db.add(UserRole(user_id=target.id, role=role, created_at=now_utc()))
     target.version += 1
     target.updated_at = now_utc()
@@ -242,7 +265,7 @@ async def set_user_enabled(
     if not enabled:
         target_roles = await get_roles(db, target.id)
         for role in target_roles:
-            if role in SPECIAL_ROLES and await count_role_holders(db, role) <= 1:
+            if role in SPECIAL_ROLES and await count_role_holders(db, role, active_only=True) <= 1:
                 raise ApiError(409, MSG_LAST_ROLE)
         # Интерфейс проверки для будущих модулей (оборудование и т.п.).
         for blocker in _DISABLE_BLOCKERS:

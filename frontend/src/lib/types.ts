@@ -25,6 +25,11 @@ export interface CleaningSummary {
   id: number
   date: string
   date_label: string
+  start_time: string
+  place: string
+  template_id: number
+  template_name: string | null
+  template: { id: number; name: string } | null
   status: CleaningStatus
   status_label: string
   color: DayColor
@@ -33,6 +38,7 @@ export interface CleaningSummary {
   executor_overridden: boolean
   origin: string
   repeat_managed: boolean
+  repeat_id: number | null
   hidden_from_schedule: boolean
   calendar_state: string
   calendar_label: string
@@ -77,6 +83,7 @@ export interface CleaningDetail extends CleaningSummary {
   can_complete: boolean
   can_correct: boolean
   counts: { done: number; total: number }
+  is_preview?: boolean
   state?: string
   message?: string
 }
@@ -86,6 +93,8 @@ export interface Dashboard {
   today_label: string
   nearest: CleaningSummary | null
   today_cleaning: CleaningSummary | null
+  today_cleanings: CleaningSummary[]
+  upcoming: CleaningSummary[]
   server_now: string
 }
 
@@ -104,33 +113,53 @@ export interface TemplateZone {
 }
 
 export interface TemplateResponse {
+  id: number
+  name: string
   version: number
   zones: TemplateZone[]
   total_items: number
   is_empty: boolean
 }
 
+export interface TemplateSummary {
+  id: number
+  name: string
+  version: number
+  total_items: number
+  is_empty: boolean
+}
+
 export interface ReminderSettings {
+  id: number
+  template_id: number
   text: string
   custom_text: string | null
   default_text: string
   time: string
+  recipients_all: boolean
+  recipient_ids: number[]
   version: number
 }
 
-export interface RepeatSettings {
-  active: boolean
+export interface RepeatInfo {
+  id: number
+  executor: ExecutorBrief | null
+  template_id: number
+  template_name: string | null
+  start_time: string
+  place: string
   weekdays: number[]
-  default_executor_id: number | null
-  default_executor: ExecutorBrief | null
+  total_count: number
+  created_count: number
+  is_active: boolean
   version: number
-  horizon_days: number
+  created_at?: string | null
 }
 
 export interface ScheduleOverview {
   today: string
-  repeat: RepeatSettings
-  reminder: ReminderSettings
+  templates: TemplateSummary[]
+  repeats: RepeatInfo[]
   cleanings: CleaningSummary[]
   server_now: string
 }
@@ -156,11 +185,17 @@ export interface ExecutorInviteResponse {
 }
 
 export interface ReportRow {
-  zone_name: string
-  item_name: string
+  cleaning_id: number
+  date: string
+  date_label: string
+  start_time: string
+  place: string
+  template_name: string | null
+  executor_name: string | null
   missed_count: number
   total_count: number
   percent: number
+  missed_items: { zone_name: string; item_name: string }[]
   text: string
 }
 

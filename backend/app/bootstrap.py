@@ -11,7 +11,7 @@ from app.core.constants import ROLE_CLEANING
 from app.core.errors import ApiError
 from app.core.timeutils import now_utc
 from app.core.validation import name_key, require_length
-from app.services.template import ensure_template_state
+from app.services.template import ensure_default_template
 from app.models import ReminderSettings, ScheduleSettings, User, UserRole
 from app.services.users import count_role_holders
 
@@ -20,7 +20,7 @@ logger = logging.getLogger("app.bootstrap")
 
 async def bootstrap(session: AsyncSession) -> None:
     """Идемпотентная начальная настройка: singleton-строки и первый администратор из .env."""
-    await ensure_template_state(session)
+    default_template = await ensure_default_template(session)
     if await session.get(ScheduleSettings, 1) is None:
         session.add(
             ScheduleSettings(
@@ -31,8 +31,21 @@ async def bootstrap(session: AsyncSession) -> None:
                 version=1,
             )
         )
-    if await session.get(ReminderSettings, 1) is None:
-        session.add(ReminderSettings(id=1, text=None, time_minute=16 * 60, version=1))
+    has_reminder = (
+        await session.execute(
+            select(ReminderSettings).where(ReminderSettings.template_id == default_template.id)
+        )
+    ).scalar_one_or_none()
+    if has_reminder is None:
+        session.add(
+            ReminderSettings(
+                template_id=default_template.id,
+                text=None,
+                time_minute=16 * 60,
+                recipients_all=True,
+                version=1,
+            )
+        )
     await session.flush()
 
     telegram_id = settings.initial_admin_telegram_id

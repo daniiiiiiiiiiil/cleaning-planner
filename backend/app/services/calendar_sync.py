@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Protocol
 
 from sqlalchemy import select
@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.constants import STATUS_CANCELLED
 from app.core.logging import mask_tokens
-from app.core.timeutils import now_utc
+from app.core.timeutils import company_tz, now_utc
 from app.models import Cleaning
 
 CALENDAR_SUMMARY = "Уборка офиса"
@@ -24,9 +24,9 @@ class CalendarEventGone(Exception):
 
 
 class CalendarGateway(Protocol):
-    async def create_event(self, day: date, cleaning_id: int) -> str: ...
+    async def create_event(self, cleaning: Cleaning) -> str: ...
 
-    async def update_event(self, event_id: str, day: date) -> None: ...
+    async def update_event(self, event_id: str, cleaning: Cleaning) -> None: ...
 
     async def delete_event(self, event_id: str) -> None: ...
 
@@ -37,12 +37,18 @@ def google_event_id(cleaning_id: int) -> str:
     return raw.rstrip("=").lower()
 
 
-def event_body(day: date) -> dict:
-    return {
+def event_body(day: date, start_time=None, place: str | None = None) -> dict:
+    start_time = start_time or time(9, 0)
+    start = datetime.combine(day, start_time, tzinfo=company_tz())
+    end = start + timedelta(hours=1)
+    body = {
         "summary": CALENDAR_SUMMARY,
-        "start": {"date": day.isoformat()},
-        "end": {"date": (day + timedelta(days=1)).isoformat()},
+        "start": {"dateTime": start.isoformat()},
+        "end": {"dateTime": end.isoformat()},
     }
+    if place:
+        body["location"] = place
+    return body
 
 
 class GoogleCalendarGateway:
@@ -52,11 +58,11 @@ class GoogleCalendarGateway:
         self.calendar_id = calendar_id
         self.service = service
 
-    def _insert(self, day: date, cleaning_id: int) -> str:
+    def _insert(self, cleaning: Cleaning) -> str:
         from googleapiclient.errors import HttpError
 
-        event_id = google_event_id(cleaning_id)
-        body = event_body(day)
+        event_id = google_event_id(cleaning.id)
+        body = event_body(cleaning.date, cleaning.start_time, cleaning.place)
         body["id"] = event_id
         try:
             self.service.events().insert(calendarId=self.calendar_id, body=body).execute()
@@ -67,12 +73,14 @@ class GoogleCalendarGateway:
                 return event_id
             raise
 
-    def _update(self, event_id: str, day: date) -> None:
+    def _update(self, event_id: str, cleaning: Cleaning) -> None:
         from googleapiclient.errors import HttpError
 
         try:
             self.service.events().update(
-                calendarId=self.calendar_id, eventId=event_id, body=event_body(day)
+                calendarId=self.calendar_id,
+                eventId=event_id,
+                body=event_body(cleaning.date, cleaning.start_time, cleaning.place),
             ).execute()
         except HttpError as exc:
             if getattr(exc.resp, "status", None) in (404, 410):
@@ -89,11 +97,11 @@ class GoogleCalendarGateway:
                 raise CalendarEventGone() from exc
             raise
 
-    async def create_event(self, day: date, cleaning_id: int) -> str:
-        return await asyncio.to_thread(self._insert, day, cleaning_id)
+    async def create_event(self, cleaning: Cleaning) -> str:
+        return await asyncio.to_thread(self._insert, cleaning)
 
-    async def update_event(self, event_id: str, day: date) -> None:
-        await asyncio.to_thread(self._update, event_id, day)
+    async def update_event(self, event_id: str, cleaning: Cleaning) -> None:
+        await asyncio.to_thread(self._update, event_id, cleaning)
 
     async def delete_event(self, event_id: str) -> None:
         await asyncio.to_thread(self._delete, event_id)
@@ -172,7 +180,7 @@ async def sync_pending_calendar(
                 synced += 1
             elif cleaning.calendar_event_id:
                 try:
-                    await gateway.update_event(cleaning.calendar_event_id, cleaning.date)
+                    await gateway.update_event(cleaning.calendar_event_id, cleaning)
                 except CalendarEventGone:
                     cleaning.calendar_event_id = None
                     cleaning.calendar_lost = True
@@ -186,7 +194,7 @@ async def sync_pending_calendar(
                     cleaning.calendar_last_error = None
                     synced += 1
             else:
-                new_id = await gateway.create_event(cleaning.date, cleaning.id)
+                new_id = await gateway.create_event(cleaning)
                 cleaning.calendar_event_id = new_id
                 cleaning.calendar_state = "synced"
                 cleaning.calendar_next_retry_at = None

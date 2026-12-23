@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, time
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 
 class TelegramAuthIn(BaseModel):
@@ -45,16 +45,36 @@ class FirstHolderIn(BaseModel):
 class TemplateNameIn(BaseModel):
     name: str
     version: int
+    template_id: int | None = None
 
 
 class TemplateReorderIn(BaseModel):
     ids: list[int]
     version: int
+    template_id: int | None = None
+
+
+class TemplateCreateIn(BaseModel):
+    name: str
+
+
+class TemplateRenameIn(BaseModel):
+    name: str
+    version: int
+
+
+class StaffInviteIn(BaseModel):
+    invite_type: str = Field(
+        default="employee", validation_alias=AliasChoices("invite_type", "type")
+    )
 
 
 class OneOffIn(BaseModel):
     date: date
     executor_id: int | None = None
+    template_id: int | None = None
+    start_time: time = time(9, 0)
+    place: str = "Офис"
 
 
 class MoveIn(BaseModel):
@@ -71,16 +91,22 @@ class ExecutorSetIn(BaseModel):
     version: int
 
 
-class RepeatIn(BaseModel):
+class RepeatCreateIn(BaseModel):
+    executor_id: int | None = None
+    template_id: int | None = None
+    start_time: time = time(9, 0)
+    place: str = "Офис"
     weekdays: list[int]
-    default_executor_id: int | None = None
-    version: int
+    count: int = Field(ge=1, le=100)
 
 
 class ReminderSettingsIn(BaseModel):
     text: str
     time: str
     version: int
+    template_id: int | None = None
+    recipients_all: bool = True
+    recipient_ids: list[int] = []
 
 
 class ItemUpdateIn(BaseModel):

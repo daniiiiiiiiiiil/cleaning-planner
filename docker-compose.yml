@@ -125,11 +125,15 @@ services:
     build:
       context: ./backend
     restart: unless-stopped
-    environment: *app-env
+    environment:
+      <<: *app-env
+      TELEGRAM_PROXY: http://ap-proxy:8080
     command: python -m app.scheduler.main
     depends_on:
       api:
         condition: service_healthy
+      ap-proxy:
+        condition: service_started
     volumes:
       - ./logs:/app/logs
       - ./secrets:/app/secrets:ro

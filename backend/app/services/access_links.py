@@ -26,6 +26,38 @@ async def issue_link(db: AsyncSession, cleaning_id: int, executor_id: int, now: 
     return executor_link(raw)
 
 
+async def resolve_executor_link_placeholder(
+    db: AsyncSession, cleaning_id: int | None, executor_id: int | None, *, now: datetime | None = None
+) -> str | None:
+    """Выдать ссылку для отправки, не сохраняя её открытый токен в БД.
+
+    Строка уведомления хранит только плейсхолдер. Перед каждой попыткой отправки
+    выпускается новый сырой токен; в executor_access_links остаётся только его
+    SHA-256. Поэтому повторная отправка после сбоя всегда даёт рабочую ссылку.
+    """
+    if cleaning_id is None or executor_id is None:
+        return None
+    link = (
+        await db.execute(
+            select(ExecutorAccessLink)
+            .where(
+                ExecutorAccessLink.cleaning_id == cleaning_id,
+                ExecutorAccessLink.executor_id == executor_id,
+                ExecutorAccessLink.revoked_at.is_(None),
+            )
+            .order_by(ExecutorAccessLink.id.desc())
+            .limit(1)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if link is None:
+        return None
+    raw = new_token()
+    link.token_hash = hash_token(raw)
+    await db.flush()
+    return executor_link(raw)
+
+
 async def revoke_links_for_cleaning(
     db: AsyncSession, cleaning_id: int, *, executor_id: int | None = None, now: datetime | None = None
 ) -> None:

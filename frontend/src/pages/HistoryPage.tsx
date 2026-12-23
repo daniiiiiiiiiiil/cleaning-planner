@@ -33,28 +33,28 @@ export const DAY_STYLE: Record<
     circle: 'bg-amber-400 text-slate-900',
     badge: 'border-amber-500 text-amber-700',
     symbol: '!',
-    label: 'есть невыполненные пункты',
+    label: 'есть пропущенные пункты',
     legend: 'bg-amber-400 text-slate-900',
   },
   red: {
     circle: 'bg-rose-600 text-white',
     badge: 'border-rose-600 text-rose-700',
     symbol: '✕',
-    label: 'не проведена',
+    label: 'есть непроведённая',
     legend: 'bg-rose-600 text-white',
   },
   blue: {
     circle: 'bg-sky-600 text-white',
     badge: 'border-sky-600 text-sky-700',
     symbol: '●',
-    label: 'запланирована или идёт сегодня',
+    label: 'есть незавершённая',
     legend: 'bg-sky-600 text-white',
   },
   grey: {
     circle: 'bg-slate-200 text-slate-500',
     badge: 'border-slate-400 text-slate-500',
     symbol: '–',
-    label: 'отменена',
+    label: 'все отменены',
     legend: 'bg-slate-200 text-slate-500',
   },
 }
@@ -63,6 +63,7 @@ interface MonthResponse {
   start: string
   end: string
   items: CleaningSummary[]
+  days: { date: string; color: DayColor; count: number; cleanings: CleaningSummary[] }[]
 }
 
 export function HistoryPage() {
@@ -90,8 +91,8 @@ export function HistoryPage() {
   })
 
   const byDate = useMemo(() => {
-    const map = new Map<string, CleaningSummary>()
-    for (const item of monthQuery.data?.items ?? []) map.set(item.date, item)
+    const map = new Map<string, { date: string; color: DayColor; count: number; cleanings: CleaningSummary[] }>()
+    for (const item of monthQuery.data?.days ?? []) map.set(item.date, item)
     return map
   }, [monthQuery.data])
 
@@ -131,7 +132,7 @@ export function HistoryPage() {
     <PageShell
       title="История"
       backFallback="/"
-      subtitle="Нажмите на день с уборкой, чтобы открыть её чек-лист."
+      subtitle="Нажмите на день с уборкой, чтобы открыть список уборок этого дня."
       right={
         responsible ? (
           <Link to="/report" className="btn-primary btn-sm">
@@ -183,21 +184,21 @@ export function HistoryPage() {
             {cells.map((day, index) => {
               if (day === null) return <div key={`blank-${index}`} className="h-12" />
               const iso = isoFromParts(anchor.year, anchor.month, day)
-              const cleaning = byDate.get(iso)
-              if (!cleaning) {
+              const daySummary = byDate.get(iso)
+              if (!daySummary) {
                 return (
                   <div key={iso} className="flex h-12 items-center justify-center">
                     <span className="text-sm text-slate-400">{day}</span>
                   </div>
                 )
               }
-              const style = DAY_STYLE[cleaning.color] ?? DAY_STYLE.blue
+              const style = DAY_STYLE[daySummary.color] ?? DAY_STYLE.blue
               return (
                 <div key={iso} className="flex h-12 items-center justify-center">
                   <Link
                     to={`/history/${iso}`}
-                    aria-label={`${day} число: ${cleaning.status_label}`}
-                    title={cleaning.status_label}
+                    aria-label={`${day} число: ${style.label}${daySummary.count > 1 ? `, уборок: ${daySummary.count}` : ''}`}
+                    title={`${style.label}${daySummary.count > 1 ? ` · уборок: ${daySummary.count}` : ''}`}
                     className="relative inline-flex h-11 w-11 items-center justify-center rounded-full transition hover:scale-105"
                   >
                     <span

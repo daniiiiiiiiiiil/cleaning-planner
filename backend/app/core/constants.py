@@ -5,6 +5,14 @@ ROLE_CLEANING = "cleaning_responsible"
 ROLE_PROCUREMENT = "procurement_responsible"
 ROLE_ACCOUNTING = "accounting_admin"
 SPECIAL_ROLES: tuple[str, ...] = (ROLE_PROCUREMENT, ROLE_CLEANING, ROLE_ACCOUNTING)
+INVITE_TYPE_EMPLOYEE = "employee"
+INVITE_TYPE_CLEANING_RESPONSIBLE = "cleaning_responsible"
+INVITE_TYPE_EXECUTOR = "executor"
+INVITE_TYPES: tuple[str, ...] = (
+    INVITE_TYPE_EMPLOYEE,
+    INVITE_TYPE_CLEANING_RESPONSIBLE,
+    INVITE_TYPE_EXECUTOR,
+)
 ROLE_LABELS: dict[str, str] = {
     ROLE_PROCUREMENT: "Ответственный за закупки",
     ROLE_CLEANING: "Ответственный за уборку",
@@ -45,6 +53,7 @@ MSG_CANCELLED_TODAY = "Уборка на сегодня отменена"
 MSG_OFFLINE = "Нет связи, изменение не сохранено"
 MSG_CONFLICT = "Данные уже изменили. Показано текущее состояние"
 MSG_DATE_BUSY = "На эту дату уборка уже запланирована"
+MSG_DUPLICATE_CLEANING = "Такая уборка уже есть: тот же исполнитель, дата, время и место"
 MSG_EMPTY_TEMPLATE = "Сначала добавьте в шаблон хотя бы один пункт"
 MSG_LAST_ROLE = "Сначала назначьте другого человека на эту роль"
 MSG_NAME_EXISTS = "Имя: такой человек уже есть, добавьте отчество"
@@ -71,3 +80,7 @@ KIND_EXECUTOR_REISSUE = "executor_reissue"
 
 EXECUTOR_INVITE_PREFIX = "exec_"
 BOT_CONNECT_PREFIX = "connect_"
+
+# В outbox хранится только плейсхолдер. Сырой токен генерируется в момент отправки
+# и сразу превращается в SHA-256 в executor_access_links.
+EXECUTOR_LINK_PLACEHOLDER = "{{executor_link}}"

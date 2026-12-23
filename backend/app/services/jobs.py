@@ -7,6 +7,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import (
+    EXECUTOR_LINK_PLACEHOLDER,
     KIND_EXECUTOR_TASK_LINK,
     KIND_STAFF_REMINDER,
     STATUS_COMPLETED,
@@ -15,20 +16,21 @@ from app.core.constants import (
     STATUS_PLANNED,
 )
 from app.core.timeutils import local_midnight_utc, now_utc, to_local
-from app.models import Cleaning, Executor, Notification, ServiceHeartbeat
+from app.models import Cleaning, Executor, Notification, ReminderRecipient, ServiceHeartbeat, User
 from app.services.access_links import issue_link
 from app.services.calendar_sync import CalendarGateway, sync_pending_calendar
 from app.services.cleanings import create_snapshot
 from app.services.notifications import (
+    DEFAULT_REMINDER_TEXT,
     MessageSender,
+    active_staff_with_bot,
     dispatch_pending_notifications,
-    effective_reminder_text,
     enqueue,
     executor_task_text,
-    staff_notifications_enqueue,
     staff_reminder_text,
 )
-from app.services.schedule import topup_repeat
+from app.services.schedule import get_reminder_settings, topup_repeat
+from app.services import template as template_service
 
 logger = logging.getLogger("app.jobs")
 
@@ -117,17 +119,41 @@ async def send_due_staff_reminders(db: AsyncSession, *, now: datetime | None = N
     ).scalars().all()
     if not rows:
         return 0
-    base_text = await effective_reminder_text(db)
     for cleaning in rows:
+        reminder = await get_reminder_settings(db, cleaning.template_id)
+        base_text = reminder.text or DEFAULT_REMINDER_TEXT
         text = staff_reminder_text(cleaning.date, today, base_text)
-        await staff_notifications_enqueue(
-            db,
-            cleaning,
-            kind=KIND_STAFF_REMINDER,
-            text=text,
-            dedupe_prefix="staff_reminder",
-            now=now,
-        )
+        if reminder.recipients_all:
+            recipients = await active_staff_with_bot(db)
+        else:
+            selected_ids = (
+                await db.execute(
+                    select(ReminderRecipient.user_id).where(
+                        ReminderRecipient.reminder_settings_id == reminder.id
+                    )
+                )
+            ).scalars().all()
+            recipients = (
+                await db.execute(
+                    select(User).where(
+                        User.id.in_(list(selected_ids)),
+                        User.is_enabled.is_(True),
+                        User.telegram_chat_id.is_not(None),
+                    )
+                )
+            ).scalars().all() if selected_ids else []
+        for user in recipients:
+            await enqueue(
+                db,
+                kind=KIND_STAFF_REMINDER,
+                text=text,
+                recipient_type="user",
+                chat_id=user.telegram_chat_id,
+                cleaning_id=cleaning.id,
+                user_id=user.id,
+                dedupe_key=f"staff_reminder:{cleaning.id}:{user.id}",
+                now=now,
+            )
         cleaning.reminder_sent_at = now
     await db.commit()
     return len(rows)
@@ -158,11 +184,19 @@ async def send_due_executor_tasks(db: AsyncSession, *, now: datetime | None = No
         if executor is None or executor.is_revoked or executor.telegram_chat_id is None:
             cleaning.executor_task_due_at = None
             continue
-        url = await issue_link(db, cleaning.id, executor.id, now=now)
+        await issue_link(db, cleaning.id, executor.id, now=now)
+        template = await template_service.get_template(db, cleaning.template_id)
         await enqueue(
             db,
             kind=KIND_EXECUTOR_TASK_LINK,
-            text=executor_task_text(cleaning.date, url),
+            text=executor_task_text(
+                cleaning.date,
+                EXECUTOR_LINK_PLACEHOLDER,
+                start_time=cleaning.start_time.strftime("%H:%M"),
+                place=cleaning.place,
+                executor_name=executor.name,
+                zones=template["zones"],
+            ),
             recipient_type="executor",
             chat_id=executor.telegram_chat_id,
             cleaning_id=cleaning.id,

@@ -18,6 +18,7 @@ from app.core.constants import (
     KIND_STAFF_CANCEL,
     KIND_STAFF_MOVE,
     KIND_STAFF_REMINDER,
+    EXECUTOR_LINK_PLACEHOLDER,
 )
 from app.core.logging import mask_tokens
 from app.core.timeutils import day_month, now_utc, weekdays_phrase
@@ -28,17 +29,98 @@ class MessageSender(Protocol):
     async def send(self, chat_id: int, text: str) -> int: ...
 
 
-def executor_assign_text(day: date) -> str:
-    return f"Уборка {day_month(day)}."
+def _details_lines(
+    *,
+    start_time=None,
+    place: str | None = None,
+    executor_name: str | None = None,
+    zones: list[dict] | None = None,
+) -> list[str]:
+    lines: list[str] = []
+    if place:
+        lines.append(f"Место: {place}")
+    if start_time:
+        lines.append(f"Время: {start_time}")
+    if executor_name:
+        lines.append(f"Исполнитель: {executor_name}")
+    if zones is not None:
+        lines.append("Что сделать:")
+        for zone in zones:
+            lines.append(f"{zone['name']}:")
+            for item in zone.get("items", []):
+                lines.append(f"• {item['name']}")
+    return lines
 
 
-def executor_weekdays_text(days: list[int]) -> str:
+def _task_lines(
+    lead: str,
+    *,
+    url: str | None = None,
+    start_time=None,
+    place: str | None = None,
+    executor_name: str | None = None,
+    zones: list[dict] | None = None,
+) -> str:
+    lines = [lead, *_details_lines(
+        start_time=start_time, place=place, executor_name=executor_name, zones=zones
+    )]
+    if url:
+        lines.append(f"Чек-лист: {url}")
+    return "\n".join(lines)
+
+
+def executor_assign_text(
+    day: date,
+    *,
+    start_time=None,
+    place: str | None = None,
+    executor_name: str | None = None,
+    zones: list[dict] | None = None,
+) -> str:
+    return _task_lines(
+        f"Уборка {day_month(day)}.",
+        start_time=start_time,
+        place=place,
+        executor_name=executor_name,
+        zones=zones,
+    )
+
+
+def executor_weekdays_text(
+    days: list[int],
+    *,
+    start_time=None,
+    place: str | None = None,
+    executor_name: str | None = None,
+    zones: list[dict] | None = None,
+) -> str:
     phrase = weekdays_phrase(days)
-    return f"Уборка офиса {phrase}."
+    return _task_lines(
+        f"Уборка офиса {phrase}.",
+        start_time=start_time,
+        place=place,
+        executor_name=executor_name,
+        zones=zones,
+    )
 
 
-def executor_task_text(day: date, url: str) -> str:
-    return f"Уборка {day_month(day)}. Чек-лист: {url}"
+def executor_task_text(
+    day: date,
+    url: str = EXECUTOR_LINK_PLACEHOLDER,
+    *,
+    start_time=None,
+    place: str | None = None,
+    executor_name: str | None = None,
+    zones: list[dict] | None = None,
+) -> str:
+    return _task_lines(
+        f"Уборка {day_month(day)}.",
+        url=url,
+        start_time=start_time,
+        place=place,
+        executor_name=executor_name,
+        zones=zones,
+    )
 
 
 def executor_move_text(new_date: date) -> str:
@@ -167,6 +249,7 @@ async def distinct_reminder_recipients(db: AsyncSession, cleaning_id: int) -> li
                 Notification.cleaning_id == cleaning_id,
                 Notification.kind == KIND_STAFF_REMINDER,
                 Notification.user_id.is_not(None),
+                Notification.status == "sent",
             )
             .distinct()
         )
@@ -288,12 +371,27 @@ async def dispatch_pending_notifications(
                 continue
             notification.chat_id = executor.telegram_chat_id
 
+        send_text = notification.text
+        if EXECUTOR_LINK_PLACEHOLDER in send_text:
+            from app.services.access_links import resolve_executor_link_placeholder
+
+            link_url = await resolve_executor_link_placeholder(
+                db, notification.cleaning_id, notification.executor_id, now=now
+            )
+            if link_url is None:
+                notification.status = "failed"
+                notification.failed_at = now
+                notification.last_error = "Ссылка исполнителя не найдена"
+                await db.commit()
+                continue
+            send_text = send_text.replace(EXECUTOR_LINK_PLACEHOLDER, link_url)
+
         notification.attempts += 1
         notification.last_attempt_at = now
         try:
             if sender is None:
                 raise RuntimeError("Telegram-бот не настроен")
-            message_id = await sender.send(notification.chat_id, notification.text)
+            message_id = await sender.send(notification.chat_id, send_text)
             notification.status = "sent"
             notification.sent_at = now
             notification.telegram_message_id = message_id

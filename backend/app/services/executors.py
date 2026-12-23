@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.constants import (
     EXECUTOR_INVITE_PREFIX,
+    EXECUTOR_LINK_PLACEHOLDER,
     KIND_EXECUTOR_ASSIGN_DATE,
     KIND_EXECUTOR_CANCEL,
     KIND_EXECUTOR_REISSUE,
@@ -33,6 +34,7 @@ from app.models import (
 )
 from app.services.access_links import issue_link, revoke_links_for_executor
 from app.services.notifications import executor_move_text, executor_task_text, executor_replaced_text
+from app.services import template as template_service
 
 
 def serialize_executor(executor: Executor) -> dict:
@@ -77,6 +79,7 @@ async def create_executor_invitation(
     payload = EXECUTOR_INVITE_PREFIX + raw
     return {
         "url": telegram_bot_link(payload),
+        "invite_type": "executor",
         "expires_at": invitation.expires_at.isoformat(),
         "ttl_days": settings.executor_invitation_ttl_days,
     }
@@ -245,13 +248,21 @@ async def reissue_executor(
     ).scalars().all()
     sent = 0
     for cleaning in cleanings:
-        url = await issue_link(db, cleaning.id, executor.id, now=now)
+        await issue_link(db, cleaning.id, executor.id, now=now)
         await db.flush()
+        template = await template_service.get_template(db, cleaning.template_id)
         notification = await _enqueue_executor(
             db,
             executor,
             kind=KIND_EXECUTOR_REISSUE,
-            text=executor_task_text(cleaning.date, url),
+            text=executor_task_text(
+                cleaning.date,
+                EXECUTOR_LINK_PLACEHOLDER,
+                start_time=cleaning.start_time.strftime("%H:%M"),
+                place=cleaning.place,
+                executor_name=executor.name,
+                zones=template["zones"],
+            ),
             cleaning_id=cleaning.id,
             now=now,
         )

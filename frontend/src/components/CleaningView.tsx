@@ -140,7 +140,13 @@ export function CleaningView({ detail, mode, token, queryKey }: CleaningViewProp
                 {detail.is_today ? 'Сегодня' : 'Уборка'}
               </p>
               <h2 className="mt-1 text-3xl font-extrabold tracking-tight">{detail.date_label}</h2>
-              <p className="mt-0.5 text-sm text-brand-100">{weekdayLabel(detail.date)}</p>
+              <p className="mt-0.5 text-sm text-brand-100">
+                {weekdayLabel(detail.date)} · {detail.start_time}
+              </p>
+              <p className="mt-1 text-sm text-brand-100">
+                Место: {detail.place}
+                {detail.template_name ? ` · ${detail.template_name}` : ''}
+              </p>
             </div>
             <StatusChipDark status={detail.status} label={detail.status_label} />
           </div>

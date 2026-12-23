@@ -186,18 +186,23 @@ async def test_report_counts_shares_rounding_sort_and_renamed_item(client):
     assert report["end"] == base.isoformat()
     assert report["days"] == 30
     assert report["completed"] == 3 and report["not_done"] == 1 and report["cancelled"] == 1
-    assert [row["text"] for row in report["rows"]] == [
-        "Кухня · Вымыть холодильник старый · 1 из 1 · 100 %",
-        "Кухня · Вымыть холодильник · 2 из 3 · 67 %",
-        "Зал · Пропылесосить · 1 из 2 · 50 %",
-        "Кухня · Протереть стол · 1 из 3 · 33 %",
+    # Отчёт учитывает каждую уборку отдельно, а не суммирует пункты разных уборок.
+    assert [(row["date"], row["percent"], row["missed_count"], row["total_count"]) for row in report["rows"]] == [
+        ((base - timedelta(days=5)).isoformat(), 67, 2, 3),
+        ((base - timedelta(days=3)).isoformat(), 67, 2, 3),
+        ((base - timedelta(days=4)).isoformat(), 33, 1, 3),
     ]
-    by_name = {row["item_name"]: row for row in report["rows"]}
-    assert by_name["Вымыть холодильник"]["percent"] == 67
-    assert by_name["Вымыть холодильник"]["missed_count"] == 2
-    assert by_name["Вымыть холодильник"]["total_count"] == 3
-    # Переименованный пункт считается новым: старая и новая строки разные
-    assert "Вымыть холодильник старый" in by_name and "Вымыть холодильник" in by_name
+    by_date = {row["date"]: row for row in report["rows"]}
+    assert by_date[(base - timedelta(days=5)).isoformat()]["missed_items"] == [
+        {"zone_name": "Кухня", "item_name": "Вымыть холодильник"},
+        {"zone_name": "Зал", "item_name": "Пропылесосить"},
+    ]
+    # Переименованный пункт остаётся отдельной позицией внутри своей уборки.
+    renamed_missed = {
+        item["item_name"] for item in by_date[(base - timedelta(days=3)).isoformat()]["missed_items"]
+    }
+    assert "Вымыть холодильник старый" in renamed_missed
+    assert all("cleaning_id" in row and "place" in row and "start_time" in row for row in report["rows"])
 
     # Произвольный период
     r = await client.get(
@@ -205,9 +210,9 @@ async def test_report_counts_shares_rounding_sort_and_renamed_item(client):
     )
     short = r.json()
     assert short["days"] == 2 and short["completed"] == 2 and short["not_done"] == 0 and short["cancelled"] == 0
-    assert [row["text"] for row in short["rows"]] == [
-        "Кухня · Вымыть холодильник · 2 из 2 · 100 %",
-        "Зал · Пропылесосить · 1 из 2 · 50 %",
+    assert [(row["date"], row["percent"], row["missed_count"], row["total_count"]) for row in short["rows"]] == [
+        ((base - timedelta(days=5)).isoformat(), 67, 2, 3),
+        ((base - timedelta(days=4)).isoformat(), 33, 1, 3),
     ]
 
     # Пустой период без завершённых уборок

@@ -6,6 +6,7 @@ from datetime import timedelta
 from sqlalchemy import select, update
 
 from app.core.constants import (
+    EXECUTOR_LINK_PLACEHOLDER,
     MSG_INVITE_EXPIRED,
     MSG_LINK_REVOKED,
     MSG_NOTHING_TODAY,
@@ -20,6 +21,14 @@ from app.services.jobs import run_tick
 from tests.conftest import ADMIN_TG_ID, future, new_client, today
 from tests.fakes import FakeCalendarGateway, FakeSender
 from tests.helpers import create_executor_via_bot, login_admin, make_template
+
+
+def _sent_link(messages) -> tuple[str, str]:
+    for message in reversed(messages):
+        match = re.search(r"https://testserver/e/([A-Za-z0-9_-]+)", message.text)
+        if match:
+            return match.group(1), message.text
+    raise AssertionError("В отправленных сообщениях нет ссылки исполнителя")
 
 
 async def test_executor_registration_link_is_one_time_and_expires(client):
@@ -108,7 +117,11 @@ async def test_executor_link_today_marks_and_completes(client):
         ).scalars().all()
         kinds = sorted(n.kind for n in notes)
         assert kinds == ["executor_assign_date"], kinds
-        assert notes[0].text == f"Уборка {day_month(today())}."
+        assert notes[0].text.startswith(f"Уборка {day_month(today())}.")
+        assert "Место: Офис" in notes[0].text
+        assert "Время: 09:00" in notes[0].text
+        assert "Исполнитель: Зарина" in notes[0].text
+        assert "Что сделать:" in notes[0].text and "Вымыть холодильник" in notes[0].text
         assert notes[0].chat_id == 910001
         # В БД нет открытого токена ссылки
         links = (
@@ -131,9 +144,12 @@ async def test_executor_link_today_marks_and_completes(client):
     link_messages = [n for n in notes if n.kind == "executor_task_link"]
     assert len(link_messages) == 1
     assert link_messages[0].status == "sent"
-    m = re.search(r"https://testserver/e/([A-Za-z0-9_-]+)", link_messages[0].text)
-    assert m, link_messages[0].text
-    raw_token = m.group(1)
+    raw_token, sent_text = _sent_link(sender.messages)
+    assert "Место: Офис" in sent_text and "Время: 09:00" in sent_text
+    assert "Что сделать:" in sent_text and "Протереть стол" in sent_text
+    # В outbox хранится только плейсхолдер, а не открытая ссылка
+    assert EXECUTOR_LINK_PLACEHOLDER in link_messages[0].text
+    assert raw_token not in link_messages[0].text
 
     async with SessionLocal() as db:
         link = (
@@ -226,7 +242,7 @@ async def test_cancel_today_shows_exact_message_and_old_link_after_move_revoked(
     async with SessionLocal() as db:
         notes = (await db.execute(select(Notification).where(Notification.cleaning_id == cleaning["id"]))).scalars().all()
         link_note = next(n for n in notes if n.kind == "executor_task_link")
-    raw = re.search(r"https://testserver/e/([A-Za-z0-9_-]+)", link_note.text).group(1)
+    raw, _ = _sent_link(sender.messages)
 
     # Отмена сегодняшней запланированной уборки без отметок разрешена
     detail = (await client.get(f"/api/cleanings/{cleaning['id']}")).json()
@@ -293,7 +309,7 @@ async def test_revoke_and_reissue_executor_access(client):
                 )
             )
         ).scalar_one()
-    old_raw = re.search(r"https://testserver/e/([A-Za-z0-9_-]+)", link_note.text).group(1)
+    old_raw, _ = _sent_link(sender.messages)
     async with new_client() as public:
         view = (await public.get(f"/api/public/executor-link/{old_raw}")).json()
         item = view["items"][0]
@@ -338,14 +354,16 @@ async def test_revoke_and_reissue_executor_access(client):
                 )
             )
         ).scalar_one()
-    assert "/e/" in reissue_note.text
+    assert EXECUTOR_LINK_PLACEHOLDER in reissue_note.text
+    assert old_raw not in reissue_note.text and "https://testserver/e/" not in reissue_note.text
     sender2 = FakeSender()
     await run_tick(now=now_utc(), sender=sender2, gateway=cal)
     async with SessionLocal() as db:
         reissue_note = await db.get(Notification, reissue_note.id)
         assert reissue_note.status == "sent"
     # Новый токен открывает сегодняшний чек-лист; старый отозван
-    new_raw = re.search(r"https://testserver/e/([A-Za-z0-9_-]+)", reissue_note.text).group(1)
+    new_raw, reissued_text = _sent_link(sender2.messages)
+    assert "Что сделать:" in reissued_text and "Протереть стол" in reissued_text
     async with new_client() as public:
         view = (await public.get(f"/api/public/executor-link/{new_raw}")).json()
         assert view["state"] == "checklist"

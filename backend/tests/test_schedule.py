@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from sqlalchemy import select, update
 
-from app.core.constants import MSG_DATE_BUSY, MSG_EMPTY_TEMPLATE
+from app.core.constants import MSG_DUPLICATE_CLEANING, MSG_EMPTY_TEMPLATE
 from app.core.timeutils import day_month, local_dt_utc, local_now, now_utc
 from app.db import SessionLocal
 from app.models import Cleaning, CleaningItem, ReminderSettings
@@ -19,7 +19,10 @@ async def test_one_off_validation_occupied_and_cancel_frees_date(client):
     r = await client.post("/api/schedule/one-off", json={"date": future(1).isoformat(), "executor_id": None})
     assert r.status_code == 409
     assert r.json()["detail"] == MSG_EMPTY_TEMPLATE
-    r = await client.patch("/api/schedule/repeat", json={"weekdays": [1], "default_executor_id": None, "version": 1})
+    r = await client.post(
+        "/api/repeats",
+        json={"weekdays": [1], "count": 1, "start_time": "09:00", "place": "Офис"},
+    )
     assert r.status_code == 409
     assert r.json()["detail"] == MSG_EMPTY_TEMPLATE
 
@@ -48,14 +51,14 @@ async def test_one_off_validation_occupied_and_cancel_frees_date(client):
     assert first["items_total"] == 0
     assert first["calendar_state"] == "unsynced" and first["calendar_label"] == "Не синхронизировано"
     assert first["color"] == "blue"
-    # На будущую дату снимок ещё не создаётся
+    # На будущую дату снимок ещё не создаётся, но карточка показывает план по шаблону.
     detail = (await client.get(f"/api/cleanings/{first['id']}")).json()
-    assert detail["items"] == [] and detail["can_edit"] is False
+    assert detail["is_preview"] is True and len(detail["items"]) == 2 and detail["can_edit"] is False
 
     # Занятая дата
     r = await client.post("/api/schedule/one-off", json={"date": day.isoformat(), "executor_id": None})
     assert r.status_code == 409
-    assert r.json()["detail"] == MSG_DATE_BUSY
+    assert r.json()["detail"] == MSG_DUPLICATE_CLEANING
 
     # Отменённая уборка дату не занимает
     r = await client.post(f"/api/cleanings/{first['id']}/cancel", json={"version": first["version"]})
@@ -94,7 +97,7 @@ async def test_move_rules_same_cleaning_and_snapshot_on_today(client):
         f"/api/cleanings/{c['id']}/move", json={"date": future(6).isoformat(), "version": c["version"]}
     )
     assert r.status_code == 409
-    assert r.json()["detail"] == MSG_DATE_BUSY
+    assert r.json()["detail"] == MSG_DUPLICATE_CLEANING
     # В прошлое нельзя
     r = await client.post(
         f"/api/cleanings/{c['id']}/move",
@@ -138,7 +141,7 @@ async def test_move_rules_same_cleaning_and_snapshot_on_today(client):
     assert r.status_code == 200
     r = await client.post("/api/schedule/one-off", json={"date": today().isoformat(), "executor_id": None})
     assert r.status_code == 409
-    assert r.json()["detail"] == MSG_DATE_BUSY
+    assert r.json()["detail"] == MSG_DUPLICATE_CLEANING
 
 
 async def test_snapshot_copied_at_midnight_and_template_edits_do_not_affect_past(client):
@@ -152,8 +155,10 @@ async def test_snapshot_copied_at_midnight_and_template_edits_do_not_affect_past
     )
     template = r.json()
 
-    # Будущая уборка ещё без снимка
-    assert (await client.get(f"/api/cleanings/{cleaning['id']}")).json()["items"] == []
+    # Будущая уборка ещё без снимка, но показывает актуальный план шаблона.
+    preview = (await client.get(f"/api/cleanings/{cleaning['id']}")).json()
+    assert preview["is_preview"] is True
+    assert [i["item_name"] for i in preview["items"]] == ["Пункт B"]
 
     # Наступает 00:00 дня уборки: создаётся копия актуального шаблона
     async with SessionLocal() as db:

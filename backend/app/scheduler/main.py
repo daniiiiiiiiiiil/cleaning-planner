@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import signal
 from zoneinfo import ZoneInfo
 
@@ -21,10 +22,13 @@ logger = logging.getLogger("app.scheduler")
 class AiogramSender:
     """Отправка через тот же единственный «Офис-бот», без polling в процессе планировщика."""
 
-    def __init__(self, token: str):
+    def __init__(self, token: str, proxy_url: str | None = None):
         from aiogram import Bot
+        from aiogram.client.session.aiohttp import AiohttpSession
 
-        self.bot = Bot(token=token)
+        if proxy_url is None:
+            proxy_url = os.getenv("TELEGRAM_PROXY", "").strip()
+        self.bot = Bot(token=token, session=AiohttpSession(proxy=proxy_url or None))
 
     async def send(self, chat_id: int, text: str) -> int:
         message = await self.bot.send_message(chat_id=chat_id, text=text)
@@ -37,7 +41,12 @@ class AiogramSender:
 async def main() -> None:
     configure_logging("scheduler")
     token = settings.telegram_bot_token.strip()
-    sender: AiogramSender | None = AiogramSender(token) if token else None
+    proxy_url = os.getenv("TELEGRAM_PROXY", "").strip()
+    if proxy_url:
+        logger.info("Telegram proxy enabled: %s", proxy_url)
+    else:
+        logger.warning("TELEGRAM_PROXY не задан — scheduler работает без прокси")
+    sender: AiogramSender | None = AiogramSender(token, proxy_url) if token else None
     gateway: CalendarGateway | None = None
     try:
         gateway = await asyncio.to_thread(build_google_calendar_gateway)

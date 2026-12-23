@@ -38,6 +38,7 @@ from app.core.validation import clean_text
 from app.models import (
     Cleaning,
     CleaningItem,
+    CleaningTemplate,
     Executor,
     ExecutorAccessLink,
     TemplateItem,
@@ -84,11 +85,18 @@ async def create_snapshot(db: AsyncSession, cleaning: Cleaning, now: datetime | 
         return
     now = now or now_utc()
     zones = (
-        await db.execute(select(TemplateZone).order_by(TemplateZone.position, TemplateZone.id))
+        await db.execute(
+            select(TemplateZone)
+            .where(TemplateZone.template_id == cleaning.template_id)
+            .order_by(TemplateZone.position, TemplateZone.id)
+        )
     ).scalars().all()
     items = (
         await db.execute(
-            select(TemplateItem).order_by(TemplateItem.zone_id, TemplateItem.position, TemplateItem.id)
+            select(TemplateItem)
+            .join(TemplateZone, TemplateZone.id == TemplateItem.zone_id)
+            .where(TemplateZone.template_id == cleaning.template_id)
+            .order_by(TemplateItem.zone_id, TemplateItem.position, TemplateItem.id)
         )
     ).scalars().all()
     by_zone: dict[int, list[TemplateItem]] = {}
@@ -148,7 +156,14 @@ def status_color(status: str, total: int, done: int) -> str:
     return COLOR_BLUE
 
 
-def _summary_base(cleaning: Cleaning, executor: Executor | None, total: int, done: int, stats: dict) -> dict:
+def _summary_base(
+    cleaning: Cleaning,
+    executor: Executor | None,
+    template: CleaningTemplate | None,
+    total: int,
+    done: int,
+    stats: dict,
+) -> dict:
     today = local_today()
     failed_count = stats.get("reminder_failed_count", 0)
     executor_failed = bool(stats.get("executor_notification_failed", False))
@@ -156,6 +171,13 @@ def _summary_base(cleaning: Cleaning, executor: Executor | None, total: int, don
         "id": cleaning.id,
         "date": cleaning.date.isoformat(),
         "date_label": day_month(cleaning.date),
+        "start_time": cleaning.start_time.strftime("%H:%M"),
+        "place": cleaning.place,
+        "template_id": cleaning.template_id,
+        "template_name": template.name if template is not None else None,
+        "template": (
+            {"id": template.id, "name": template.name} if template is not None else None
+        ),
         "status": cleaning.status,
         "status_label": STATUS_LABELS.get(cleaning.status, cleaning.status),
         "color": status_color(cleaning.status, total, done),
@@ -168,6 +190,7 @@ def _summary_base(cleaning: Cleaning, executor: Executor | None, total: int, don
         "executor_overridden": cleaning.executor_overridden,
         "origin": cleaning.origin,
         "repeat_managed": cleaning.repeat_managed,
+        "repeat_id": cleaning.repeat_id,
         "hidden_from_schedule": cleaning.hidden_from_schedule,
         "calendar_state": cleaning.calendar_state,
         "calendar_label": "В календаре" if cleaning.calendar_state == "synced" else "Не синхронизировано",
@@ -200,6 +223,15 @@ async def serialize_summaries(db: AsyncSession, cleanings: list[Cleaning]) -> li
     if executor_ids:
         rows = (await db.execute(select(Executor).where(Executor.id.in_(executor_ids)))).scalars().all()
         executors = {e.id: e for e in rows}
+    template_ids = {c.template_id for c in cleanings}
+    templates: dict[int, CleaningTemplate] = {}
+    if template_ids:
+        rows = (
+            await db.execute(
+                select(CleaningTemplate).where(CleaningTemplate.id.in_(template_ids))
+            )
+        ).scalars().all()
+        templates = {t.id: t for t in rows}
     stats = await notification_stats(db, cleanings)
     result = []
     for cleaning in cleanings:
@@ -208,6 +240,7 @@ async def serialize_summaries(db: AsyncSession, cleanings: list[Cleaning]) -> li
             _summary_base(
                 cleaning,
                 executors.get(cleaning.executor_id) if cleaning.executor_id else None,
+                templates.get(cleaning.template_id),
                 total,
                 done,
                 stats.get(cleaning.id, {}),
@@ -260,6 +293,34 @@ async def get_detail(db: AsyncSession, cleaning: Cleaning, actor: Actor | None =
             index[item.zone_name] = zone
             zones.append(zone)
         zone["items"].append(_serialize_item(item, cleaning.date))
+    is_preview = False
+    if not items and cleaning.checklist_created_at is None:
+        # До 00:00 дня уборки снимок ещё не создан. Карточка всё равно показывает,
+        # что нужно сделать, по текущему шаблону (редактировать пункты нельзя).
+        from app.services import template as template_service
+
+        template = await template_service.get_template(db, cleaning.template_id)
+        for template_zone in template["zones"]:
+            preview_zone = {"name": template_zone["name"], "items": []}
+            for template_item in template_zone["items"]:
+                preview_zone["items"].append(
+                    {
+                        "id": -template_item["id"],
+                        "zone_name": template_zone["name"],
+                        "item_name": template_item["name"],
+                        "item_position": template_item["position"],
+                        "is_checked": False,
+                        "checked_by_name": None,
+                        "checked_at": None,
+                        "checked_label": None,
+                        "comment": None,
+                        "comment_by_name": None,
+                        "corrected_label": None,
+                        "version": 0,
+                    }
+                )
+            zones.append(preview_zone)
+        is_preview = bool(zones)
     can_edit = False
     can_correct = False
     if actor is not None:
@@ -283,8 +344,9 @@ async def get_detail(db: AsyncSession, cleaning: Cleaning, actor: Actor | None =
             "can_correct": can_correct,
             "counts": {
                 "done": sum(1 for it in items if it.is_checked),
-                "total": len(items),
+                "total": len(items) or sum(len(zone["items"]) for zone in zones),
             },
+            "is_preview": is_preview,
         }
     )
     return summary
@@ -577,7 +639,7 @@ async def get_cleaning_detail_as_staff(
 
 
 async def get_history_range(db: AsyncSession, start: date, end: date) -> list[dict]:
-    """Уборки за диапазон: на день — предпочтительная (новая вместо отменённой)."""
+    """Все уборки за диапазон: на одну дату их может быть несколько."""
     rows = (
         await db.execute(
             select(Cleaning)
@@ -585,18 +647,44 @@ async def get_history_range(db: AsyncSession, start: date, end: date) -> list[di
             .order_by(Cleaning.date, Cleaning.id)
         )
     ).scalars().all()
-    by_date: dict[date, list[Cleaning]] = {}
-    for row in rows:
-        by_date.setdefault(row.date, []).append(row)
-    preferred: list[Cleaning] = []
-    for day, items in by_date.items():
-        active = [c for c in items if c.status != STATUS_CANCELLED]
-        if active:
-            preferred.append(active[-1])
-        else:
-            preferred.append(max(items, key=lambda c: c.id))
-    preferred.sort(key=lambda c: (c.date, c.id))
-    return await serialize_summaries(db, preferred)
+    return await serialize_summaries(db, list(rows))
+
+
+def day_color_from_summaries(items: list[dict]) -> str:
+    """Цвет дня по приоритету: красный → жёлтый → синий → зелёный; серый только все отменены."""
+    if not items:
+        return COLOR_GREY
+    if all(item["status"] == STATUS_CANCELLED for item in items):
+        return COLOR_GREY
+    if any(item["status"] == STATUS_NOT_DONE for item in items):
+        return COLOR_RED
+    if any(
+        item["status"] == STATUS_COMPLETED and item["items_total"] > 0 and item["items_done"] < item["items_total"]
+        for item in items
+    ):
+        return COLOR_YELLOW
+    if any(item["status"] in (STATUS_PLANNED, STATUS_IN_PROGRESS) for item in items):
+        return COLOR_BLUE
+    return COLOR_GREEN
+
+
+async def get_day_overview(db: AsyncSession, day: date) -> dict | None:
+    rows = (
+        await db.execute(
+            select(Cleaning)
+            .where(Cleaning.date == day)
+            .order_by(Cleaning.start_time, Cleaning.id)
+        )
+    ).scalars().all()
+    if not rows:
+        return None
+    summaries = await serialize_summaries(db, list(rows))
+    return {
+        "date": day.isoformat(),
+        "date_label": day_month(day),
+        "color": day_color_from_summaries(summaries),
+        "cleanings": summaries,
+    }
 
 
 async def get_preferred_cleaning_for_date(db: AsyncSession, day: date) -> Cleaning | None:

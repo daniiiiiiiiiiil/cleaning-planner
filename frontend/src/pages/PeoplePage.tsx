@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, api } from '../lib/api'
 import { copyToClipboard } from '../lib/clipboard'
+import { useMeQuery } from '../lib/queries'
 import type { RoleInfo, StaffUser, UsersResponse } from '../lib/types'
 import { useMutationError } from '../lib/useMutationError'
 import { useToast } from '../components/Toast'
@@ -25,6 +26,10 @@ export function PeoplePage() {
   const [enablePendingId, setEnablePendingId] = useState<number | null>(null)
   const [rolePending, setRolePending] = useState<string | null>(null)
   const [firstPending, setFirstPending] = useState<string | null>(null)
+  const [inviteOpen, setInviteOpen] = useState(false)
+  const [inviteType, setInviteType] = useState<'employee' | 'cleaning_responsible' | 'executor'>('employee')
+  const [inviteKind, setInviteKind] = useState<string>('employee')
+  const meQuery = useMeQuery()
 
   const usersQuery = useQuery<UsersResponse>({
     queryKey: ['users'],
@@ -60,8 +65,13 @@ export function PeoplePage() {
     if (invitePending) return
     setInvitePending(true)
     try {
-      const result = await api<{ url: string }>('/users/invitations', { method: 'POST' })
+      const result = await api<{ url: string }>('/users/invitations', {
+        method: 'POST',
+        body: { invite_type: inviteType },
+      })
       setInviteUrl(result.url)
+      setInviteKind(inviteType)
+      setInviteOpen(false)
       setCopied(false)
     } catch (error) {
       handleError(error)
@@ -190,8 +200,16 @@ export function PeoplePage() {
       subtitle="Список сотрудников офиса. Управлять людьми может обладатель особой роли."
       right={
         canManage ? (
-          <button type="button" className="btn-primary btn-sm" disabled={invitePending} onClick={() => void createInvite()}>
-            {invitePending ? 'Готовим…' : 'Пригласить'}
+          <button
+            type="button"
+            className="btn-primary btn-sm"
+            disabled={invitePending}
+            onClick={() => {
+              setInviteType('employee')
+              setInviteOpen(true)
+            }}
+          >
+            Пригласить
           </button>
         ) : undefined
       }
@@ -270,7 +288,7 @@ export function PeoplePage() {
                           role="switch"
                           aria-checked={active}
                           aria-label={`${role.label}: ${active ? 'вкл' : 'выкл'}`}
-                          disabled={rolePendingForUser}
+                          disabled={rolePendingForUser || (!user.is_enabled && !active)}
                           onClick={() => void toggleRole(user, role)}
                           className={
                             'relative h-7 w-12 shrink-0 rounded-full transition ' +
@@ -316,8 +334,91 @@ export function PeoplePage() {
       </div>
 
       <Dialog
+        open={inviteOpen}
+        title="Кого приглашаем?"
+        onClose={() => {
+          if (!invitePending) setInviteOpen(false)
+        }}
+        footer={
+          <>
+            <button type="button" className="btn-secondary flex-1" disabled={invitePending} onClick={() => setInviteOpen(false)}>
+              Отмена
+            </button>
+            <button type="button" className="btn-primary flex-1" disabled={invitePending} onClick={() => void createInvite()}>
+              {invitePending ? 'Готовим…' : 'Создать ссылку'}
+            </button>
+          </>
+        }
+      >
+        <p className="text-sm leading-relaxed text-slate-600">
+          Выберите тип ссылки. Она одноразовая и действует 7 дней. Роль назначится автоматически после
+          перехода по ссылке.
+        </p>
+        <div className="mt-4 space-y-2">
+          <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200 p-3 text-sm">
+            <input
+              type="radio"
+              name="invite-type"
+              checked={inviteType === 'employee'}
+              onChange={() => setInviteType('employee')}
+            />
+            <span>
+              <span className="block font-semibold text-slate-800">Сотрудник</span>
+              <span className="block text-xs text-slate-500">Обычный сотрудник без особых ролей.</span>
+            </span>
+          </label>
+          <label
+            className={
+              'flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200 p-3 text-sm ' +
+              (meQuery.data?.is_cleaning_responsible ? '' : 'cursor-not-allowed opacity-60')
+            }
+          >
+            <input
+              type="radio"
+              name="invite-type"
+              disabled={!meQuery.data?.is_cleaning_responsible}
+              checked={inviteType === 'cleaning_responsible'}
+              onChange={() => setInviteType('cleaning_responsible')}
+            />
+            <span>
+              <span className="block font-semibold text-slate-800">Ответственный за уборку</span>
+              <span className="block text-xs text-slate-500">
+                Ссылку создаёт только ответственный за уборку. Роль назначится автоматически.
+              </span>
+            </span>
+          </label>
+          <label
+            className={
+              'flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200 p-3 text-sm ' +
+              (meQuery.data?.is_cleaning_responsible ? '' : 'cursor-not-allowed opacity-60')
+            }
+          >
+            <input
+              type="radio"
+              name="invite-type"
+              disabled={!meQuery.data?.is_cleaning_responsible}
+              checked={inviteType === 'executor'}
+              onChange={() => setInviteType('executor')}
+            />
+            <span>
+              <span className="block font-semibold text-slate-800">Исполнитель (уборщик)</span>
+              <span className="block text-xs text-slate-500">
+                Ссылка ведёт в бота: исполнитель нажмёт Start и введёт имя. Доступа в веб-приложение нет.
+              </span>
+            </span>
+          </label>
+        </div>
+      </Dialog>
+
+      <Dialog
         open={inviteUrl !== null}
-        title="Приглашение сотрудника"
+        title={
+          inviteKind === 'executor'
+            ? 'Приглашение исполнителя'
+            : inviteKind === 'cleaning_responsible'
+              ? 'Приглашение ответственного за уборку'
+              : 'Приглашение сотрудника'
+        }
         onClose={() => setInviteUrl(null)}
         footer={
           <>
@@ -332,8 +433,11 @@ export function PeoplePage() {
         }
       >
         <p className="text-sm leading-relaxed text-slate-600">
-          Отправьте ссылку новому сотруднику. Она одноразовая и действует 7 дней. Сотрудник откроет её,
-          нажмёт «Войти через Telegram» и введёт имя и фамилию.
+          {inviteKind === 'executor'
+            ? 'Отправьте ссылку исполнителю. Он откроет её, нажмёт Start в боте и введёт имя. Доступа в веб-приложение у исполнителя нет.'
+            : inviteKind === 'cleaning_responsible'
+              ? 'Отправьте ссылку ответственному за уборку. Он откроет её, войдёт через Telegram и введёт имя. Роль «Ответственный за уборку» назначится автоматически.'
+              : 'Отправьте ссылку новому сотруднику. Она одноразовая и действует 7 дней. Сотрудник откроет её, нажмёт «Войти через Telegram» и введёт имя и фамилию.'}
         </p>
         <div className="mt-3 break-all rounded-2xl bg-slate-100 p-3 font-mono text-xs leading-relaxed text-slate-700">
           {inviteUrl}

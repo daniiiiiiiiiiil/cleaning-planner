@@ -8,9 +8,10 @@
 - Версии основных пакетов: FastAPI 0.168.4, SQLAlchemy 2.1.10, psycopg 3.3.10, Alembic 1.20.1,
   aiogram 3.34.0, APScheduler 3.11.4, Pydantic 2.14.4, React 18.3.1, Vite 6.4.6,
   TanStack Query 5.108.9, Tailwind CSS 3.4.19.
-- Docker daemon в этом окружении запустить не удалось, поэтому фактический `docker compose up --build`
-  не выполнялся. `docker compose config --quiet` — успешно (код 0), сервисы: `db`, `backup`, `api`,
-  `bot`, `scheduler`, `web`.
+- Docker Desktop в этом окружении доступен. В раунде 2 проверены `docker compose up -d --build` на
+  чистом volume и на отдельно восстановленном volume со схемой/данными текущей версии (подробности
+  в разделе «Раунд 2» ниже). Старый раздел этого файла описывает первый прогон; актуальные
+  результаты — в конце.
 
 ## Автотесты Backend
 
@@ -19,7 +20,7 @@ $env:TEST_DATABASE_URL='postgresql+psycopg://office:office@127.0.0.1:55432/offic
 .\.venv\Scripts\python.exe -m pytest backend\tests -q -p no:cacheprovider
 ```
 
-Результат последнего запуска: **36 passed** (20.21 s). Тесты используют только БД, имя которой
+Результат последнего запуска (раунд 2): **53 passed** (39.54 s). Тесты используют только БД, имя которой
 оканчивается на `_test`; conftest принудительно подставляет `TEST_DATABASE_URL` и проверяет это имя.
 Каждый тест начинает с TRUNCATE + идемпотентный bootstrap первого администратора.
 
@@ -103,3 +104,105 @@ backend-тестами с тестовым отправителем, а UI-ав�
 Рабочая БД при проверке не перезаписывалась. В Docker-стороне для этой же цели предусмотрен
 `scripts/restore_backup_check.sh` (временная БД `office_restore_check`). Проверка выполнена на
 PostgreSQL 18; в compose используется PostgreSQL 16, где `pg_dump`/`pg_restore` той же версии 16.
+
+## Раунд 2: новые требования
+
+### Автотесты
+
+- **53 passed** (`pytest backend/tests -o addopts='' -q -p no:cacheprovider`, 39.54 с финального прогона).
+  Базовые 38 тестов сохранены (включая `test_bot_login.py`, он не менялся по смыслу), конфликтующие
+  старые ожидания обновлены под новые правила: несколько уборок на дату, точная копия запрещена,
+  placeholder ссылки, per-template reminders, отчёт по каждой уборке, повтор как серия.
+- Новые файлы: `test_stage1_fixes.py` (7 тестов: scheduler proxy, Nginx mask, placeholder/retry,
+  завершённая уборка на главной, активные роли, перенос задания, статические frontend-проверки),
+  `test_new_requirements.py` (4: типы приглашений и права; несколько шаблонов и выбор шаблона;
+  несколько уборок/точная копия/сообщение с деталями; per-template reminders, выбранные получатели,
+  отмена/перенос только получившим), `test_new_history_report_calendar.py` (4: цвета и список дня,
+  отчёт по каждой уборке, тело события, отдельные события на две уборки одного дня).
+- `test_repeat.py` переписан под новые серии (независимость, stop без удаления/отмены, отмена по
+  одной, count 1..100, пропуск занятого слота). `test_schedule.py`, `test_calendar_report.py`,
+  `test_executors_links.py` обновлены только там, где новое требование меняет ожидание
+  (несколько уборок, сообщение с деталями, placeholder, отчёт).
+- `docker compose config --quiet` exit 0 для рабочего и для двух изолированных test-проектов.
+
+### Frontend
+
+- `bun run build` (`tsc --noEmit && vite build`): 98 модулей, `dist/index.html` 0.76 kB,
+  CSS 31.54 kB, JS 316.65 kB (gzip 91.27 kB), сборка ~4.4 с, ошибок TypeScript нет.
+- UI smoke round-2 (headless Chrome, 390×844, чистый API `office_ui_round2c` + Vite):
+  **16 OK**. Проверено: `bot_login` (сайт → бот → подтверждение «это я» → автоматическая сессия,
+  без регрессии старого входа); создание второго шаблона с зоной/пунктом и сохранение «Основного»;
+  уборка с шаблоном/временем/местом; повтор на 2 уборки; остановка повтора не удаляет уже созданные
+  уборки; напоминание по шаблону с выбранным получателем; оба типа ссылок в «Людях»; главная
+  показывает две сегодняшние уборки, завершённая остаётся с «Открыть чек-лист»; история дня
+  открывает список из двух; отчёт запрашивается не реже раза в 10 с (фактически каждые 5 с);
+  при принудительном обрыве запроса детали чек-лист остаётся на экране и показывает
+  «Нет связи, изменение не сохранено». `pageerror` нет; отфильтрованы только ожидаемые
+  `Failed to load resource` (401 до входа и намеренный abort).
+- Новые скриншоты (8): [round2-01-main-empty.png](screenshots/round2-01-main-empty.png),
+  [round2-02-schedule-templates-repeats.png](screenshots/round2-02-schedule-templates-repeats.png),
+  [round2-03-reminder-template.png](screenshots/round2-03-reminder-template.png),
+  [round2-04-people-invite-types.png](screenshots/round2-04-people-invite-types.png),
+  [round2-05-main-multiple-today.png](screenshots/round2-05-main-multiple-today.png),
+  [round2-06-history-day-list.png](screenshots/round2-06-history-day-list.png),
+  [round2-07-report.png](screenshots/round2-07-report.png),
+  [round2-08-cleaning-offline.png](screenshots/round2-08-cleaning-offline.png).
+  Исходники smoke-скриптов — в игнорируемой `.ui-test/`; скриншоты скопированы в docs.
+
+### Alembic и перенос данных
+
+- Новая цепочка: `a1b2c3d4e5f6` (bot_login, не менялась) → `b2c3d4e5f6a7` (data-only scrubbing
+  открытых ссылок в notifications.text) → `c3d4e5f6a7b8` (multi-template/schedule/repeats/reminders).
+- Чистая локальная БД `office_ui_round2c`: `alembic upgrade head` с нуля прошёл все 4 ревизии;
+  bootstrap создал администратора и шаблон «Основной»; UI smoke работал на этой БД.
+- Реалистичная БД «текущей версии»: из временного worktree коммита `5495007` (ветка bogdan) поднята
+  схема `a1b2`, bootstrap, созданы: пользователь, шаблон «Кухня» (зона/пункт), исполнитель,
+  уборка на сегодня и старое уведомление с открытой ссылкой. После новых миграций: шаблон
+  «Основной»/версия сохранены, зона привязана к шаблону, уборка получила `template_id=1`,
+  `09:00`, `Офис`, reminder row привязан к шаблону, уведомление содержит `{{executor_link}}`
+  (raw `/e/…` больше нет). Дополнительно после миграции создан новый шаблон и новая
+  reminder-настройка — значит, serial-последовательности после rename/insert подняты корректно
+  (первая попытка выявила `UniqueViolation pk_template_state/id=1`; в миграцию добавлены `setval`,
+  повтор с чистой копии прошёл). `alembic downgrade` на этой копии (до добавления новых данных)
+  также проверялся.
+- Дамп с русскими данными/телеграм-настройками не выводился в отчёт и не попадал в документацию.
+
+### Docker Compose и Nginx (реальные контейнеры)
+
+- Для проверки использованы изолированные project name/volume/ports; рабочий volume не удалялся.
+  **Чистая БД:** `docker compose -p office-cleaning-verify-clean … up -d --build` (temp override
+  ports 18080/18443, тестовый env без реального токена) — все 7 сервисов Up, `api` healthy,
+  `web` отвечает `https://localhost:18443/api/health` 200, revision `c3…`, один шаблон/один
+  пользователь. **База текущей версии:** в отдельный volume восстановлена старая схема/данные
+  bogdan (`a1b2`; из-за формата дампа PG18 → PG16 использован plain SQL с удалением только
+  PG18-настроек `transaction_timeout`/`\restrict`), затем `up -d --build` — `api` штатно применил
+  `b2`/`c3`, revision `c3…`, старая уборка/шаблон/reminder сохранены, notification scrubbed,
+  `/api/health` 200. Проверочные стеки после теста остановлены и их volume удалены.
+- Основной volume оказался на промежуточной ревизии `9f2c4b7a1d10` (из прошлой незакоммиченной
+  версии; не ветка bogdan). Сделан дамп `backups/office-before-bogdan-round2.dump` (77 400 байт),
+  вручную добавлена таблица `bot_login_requests` по `a1b2` и `alembic_version` переведён на
+  `a1b2c3d4e5f6`; затем `docker compose up -d --build` применил новые миграции. Итог: revision
+  `c3…`, `cleanings=32`, `notifications=23`, `users=1` сохранены, `cleaning_templates`
+  «Основной» создан, raw-ссылок в notifications 0, `/api/health` 200, scheduler пишет
+  `Telegram proxy enabled: http://ap-proxy:8080`. Старая `telegram_login_requests` оставлена
+  безвредным архивом. После пересборки main-стека bot и scheduler пишут `Telegram proxy enabled`;
+  основной бот с реальным токеном перешёл в `Run polling …` (через ap-proxy), scheduler продолжает
+  тики без ошибок.
+- **Найденный и исправленный дефект Nginx:** сначала `map $uri` и стандартный `access_log` давали
+  сырой токен в логе; `$uri` после `try_files` становится `/index.html`, а базовый nginx.conf
+  пишет вторым логгером с `$request`. Исправлено на `map $request_uri`, а Dockerfile комментирует
+  стандартный `access_log` в `/etc/nginx/nginx.conf`. После пересборки live web: запросы
+  `/e/LEAK…`, `/executor-link/LEAK…`, `/api/public/executor-link/LEAK…` дают только
+  `… /e/***`, `… /executor-link/***`, `… /api/public/executor-link/***`; сырого токена в логе нет.
+
+### Что не проверялось в этом раунде
+
+- Реальная доставка сообщения в Telegram-чат и реальная запись события в Google Calendar не
+  проверялись: изолированные Docker-стеки запускались с пустым Telegram-токеном/Google ID,
+  а pytest использует FakeSender/FakeCalendarGateway. При этом main-стек после пересборки
+  с рабочим `.env` реально запустил polling бота через `ap-proxy` (подтверждено логом
+  `Run polling …`); формат события проверен unit-тестом, внешний Google API — нет.
+- Проверка «БД текущей версии» делалась на отдельной копии-дампе, а не на рабочем volume
+  пользователя; рабочий volume был дополнительно переведён после резервной копии (см. выше).
+- Скорость/нагрузка при 100 повторах и очень больших шаблонах не замерялись; ограничения
+  количества (1..100) и длины текста проверены валидацией/тестами.

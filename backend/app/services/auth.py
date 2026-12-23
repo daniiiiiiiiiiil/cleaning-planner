@@ -16,6 +16,7 @@ from app.core.constants import (
     MSG_INVITE_EXPIRED,
     ROLE_CLEANING,
     ROLE_LABELS,
+    SPECIAL_ROLES,
 )
 from app.core.errors import ApiError
 from app.core.security import hash_token, new_token
@@ -216,6 +217,21 @@ async def get_staff_invitation(db: AsyncSession, raw_token: str) -> StaffInvitat
     ).scalar_one_or_none()
 
 
+async def _assign_invitation_role(
+    db: AsyncSession, invitation: StaffInvitation, user: User, now: datetime
+) -> None:
+    role = invitation.role_code
+    if not role or role not in SPECIAL_ROLES or not user.is_enabled:
+        return
+    existing = (
+        await db.execute(
+            select(UserRole).where(UserRole.user_id == user.id, UserRole.role == role)
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        db.add(UserRole(user_id=user.id, role=role, created_at=now))
+
+
 async def assert_staff_invitation_valid(db: AsyncSession, raw_token: str | None) -> None:
     if not raw_token:
         raise ApiError(410, MSG_INVITE_EXPIRED)
@@ -258,6 +274,7 @@ async def start_telegram_auth(
             if invitation is not None and _invitation_is_valid(invitation, now):
                 invitation.used_at = now
                 invitation.used_by_user_id = user.id
+                await _assign_invitation_role(db, invitation, user, now)
                 await db.commit()
         if identity.get("username"):
             user.telegram_username = identity["username"]
@@ -332,6 +349,7 @@ async def complete_registration(
     )
     db.add(user)
     await db.flush()
+    await _assign_invitation_role(db, invitation, user, now)
     invitation.used_at = now
     invitation.used_by_user_id = user.id
     pending.completed_at = now

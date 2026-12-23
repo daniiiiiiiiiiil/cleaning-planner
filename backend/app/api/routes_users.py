@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +10,7 @@ from app.api.deps import (
     require_people_access,
     require_system_admin,
 )
-from app.api.schemas import ChangeNameIn, EnabledIn, FirstHolderIn, RoleToggleIn
+from app.api.schemas import ChangeNameIn, EnabledIn, FirstHolderIn, RoleToggleIn, StaffInviteIn
 from app.core.constants import ROLE_LABELS, SPECIAL_ROLES
 from app.core.timeutils import now_utc
 from app.db import get_db
@@ -42,7 +42,12 @@ async def users_list(
 ):
     users = await list_users(db)
     counts_rows = (
-        await db.execute(select(UserRole.role, func.count(UserRole.id)).group_by(UserRole.role))
+        await db.execute(
+            select(UserRole.role, func.count(UserRole.id))
+            .join(User, User.id == UserRole.user_id)
+            .where(User.is_enabled.is_(True))
+            .group_by(UserRole.role)
+        )
     ).all()
     counts = {role: int(count) for role, count in counts_rows}
     roles = []
@@ -63,9 +68,14 @@ async def users_list(
 
 @router.post("/users/invitations")
 async def invite_user(
-    ctx: AuthContext = Depends(require_any_special), db: AsyncSession = Depends(get_db)
+    payload: StaffInviteIn | None = None,
+    invite_type: str | None = Query(default=None),
+    invite_kind: str | None = Query(default=None, alias="type"),
+    ctx: AuthContext = Depends(require_any_special),
+    db: AsyncSession = Depends(get_db),
 ):
-    result = await create_staff_invitation(db, ctx.user)
+    kind = payload.invite_type if payload is not None else (invite_type or invite_kind or "employee")
+    result = await create_staff_invitation(db, ctx.user, invite_type=kind)
     return result
 
 

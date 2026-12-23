@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, api } from '../lib/api'
-import type { TemplateResponse } from '../lib/types'
+import type { TemplateResponse, TemplateSummary } from '../lib/types'
 import { useMutationError } from '../lib/useMutationError'
 import { useToast } from '../components/Toast'
 import { ConfirmDialog, Dialog, ErrorCard, FieldError, PageShell, Spinner } from '../components/ui'
@@ -15,7 +15,7 @@ import {
 } from '../components/Icons'
 
 type NameDialogState = {
-  type: 'addZone' | 'renameZone' | 'addItem' | 'renameItem'
+  type: 'addTemplate' | 'renameTemplate' | 'addZone' | 'renameZone' | 'addItem' | 'renameItem'
   title: string
   label: string
   initial: string
@@ -43,16 +43,37 @@ export function TemplatePage() {
   const [deleteState, setDeleteState] = useState<DeleteState | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [reorderKey, setReorderKey] = useState<string | null>(null)
+  const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(null)
+
+  const templatesQuery = useQuery<{ items: TemplateSummary[] }>({
+    queryKey: ['templates'],
+    queryFn: () => api<{ items: TemplateSummary[] }>('/templates'),
+    refetchInterval: 5000,
+    refetchIntervalInBackground: true,
+  })
+  const templates = templatesQuery.data?.items ?? []
+  useEffect(() => {
+    if (selectedTemplateId === null && templates.length > 0) {
+      setSelectedTemplateId(templates[0].id)
+    } else if (
+      selectedTemplateId !== null &&
+      templates.length > 0 &&
+      !templates.some((item) => item.id === selectedTemplateId)
+    ) {
+      setSelectedTemplateId(templates[0].id)
+    }
+  }, [templates, selectedTemplateId])
 
   const templateQuery = useQuery<TemplateResponse>({
-    queryKey: ['template'],
-    queryFn: () => api<TemplateResponse>('/template'),
+    queryKey: ['template', selectedTemplateId],
+    queryFn: () => api<TemplateResponse>(`/template?template_id=${selectedTemplateId}`),
+    enabled: selectedTemplateId !== null,
     refetchInterval: 5000,
     refetchIntervalInBackground: true,
   })
   const template = templateQuery.data
 
-  if (templateQuery.isLoading) {
+  if (selectedTemplateId === null || templateQuery.isLoading) {
     return (
       <PageShell title="Шаблон" backFallback="/">
         <Spinner />
@@ -88,6 +109,27 @@ export function TemplatePage() {
       label: 'Название зоны',
       initial: '',
       placeholder: 'Например: Кухня',
+    })
+  }
+
+  function openAddTemplate() {
+    openDialog({
+      type: 'addTemplate',
+      title: 'Новый шаблон',
+      label: 'Название шаблона',
+      initial: '',
+      placeholder: 'Например: Генеральная уборка',
+    })
+  }
+
+  function openRenameTemplate() {
+    if (!template) return
+    openDialog({
+      type: 'renameTemplate',
+      title: 'Переименовать шаблон',
+      label: 'Название шаблона',
+      initial: template.name,
+      placeholder: 'Название шаблона',
     })
   }
 
@@ -133,10 +175,29 @@ export function TemplatePage() {
     setFieldError(null)
     try {
       let data: TemplateResponse
-      if (dialog.type === 'addZone') {
+      if (dialog.type === 'addTemplate') {
+        data = await api<TemplateResponse>('/templates', {
+          method: 'POST',
+          body: { name },
+        })
+        queryClient.setQueryData(['template', data.id], data)
+        setSelectedTemplateId(data.id)
+        void queryClient.invalidateQueries({ queryKey: ['templates'] })
+        setDialog(null)
+        return
+      } else if (dialog.type === 'renameTemplate') {
+        data = await api<TemplateResponse>(`/templates/${template.id}`, {
+          method: 'PATCH',
+          body: { name, version: template.version },
+        })
+        queryClient.setQueryData(['template', template.id], data)
+        void queryClient.invalidateQueries({ queryKey: ['templates'] })
+        setDialog(null)
+        return
+      } else if (dialog.type === 'addZone') {
         data = await api('/template/zones', {
           method: 'POST',
-          body: { name, version: template.version },
+          body: { name, version: template.version, template_id: template.id },
         })
       } else if (dialog.type === 'renameZone') {
         data = await api(`/template/zones/${dialog.zoneId}`, {
@@ -154,7 +215,8 @@ export function TemplatePage() {
           body: { name, version: template.version },
         })
       }
-      queryClient.setQueryData(['template'], data)
+      queryClient.setQueryData(['template', template.id], data)
+      void queryClient.invalidateQueries({ queryKey: ['templates'] })
       setDialog(null)
     } catch (error) {
       if (error instanceof ApiError) {
@@ -183,7 +245,8 @@ export function TemplatePage() {
           ? `/template/zones/${deleteState.id}?version=${template.version}`
           : `/template/items/${deleteState.id}?version=${template.version}`
       const data = await api<TemplateResponse>(url, { method: 'DELETE' })
-      queryClient.setQueryData(['template'], data)
+      queryClient.setQueryData(['template', template.id], data)
+      void queryClient.invalidateQueries({ queryKey: ['templates'] })
       setDeleteState(null)
     } catch (error) {
       handleError(error)
@@ -203,9 +266,9 @@ export function TemplatePage() {
     try {
       const data = await api<TemplateResponse>('/template/zones/reorder', {
         method: 'POST',
-        body: { ids, version: template.version },
+        body: { ids, version: template.version, template_id: template.id },
       })
-      queryClient.setQueryData(['template'], data)
+      queryClient.setQueryData(['template', template.id], data)
     } catch (error) {
       handleError(error)
     } finally {
@@ -225,7 +288,7 @@ export function TemplatePage() {
         method: 'POST',
         body: { ids, version: template.version },
       })
-      queryClient.setQueryData(['template'], data)
+      queryClient.setQueryData(['template', template.id], data)
     } catch (error) {
       handleError(error)
     } finally {
@@ -237,7 +300,7 @@ export function TemplatePage() {
     <PageShell
       title="Шаблон"
       backFallback="/"
-      subtitle="Зоны и пункты, из которых создаётся чек-лист дня. Правки не меняют уже созданные чек-листы."
+      subtitle="Шаблонов может быть несколько. Правки не меняют уже созданные чек-листы."
       right={
         <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={openAddZone}>
           <PlusIcon className="h-4 w-4" />
@@ -245,6 +308,35 @@ export function TemplatePage() {
         </button>
       }
     >
+      <section className="card mb-4 p-4">
+        <label className="label" htmlFor="template-select">
+          Шаблон уборки
+        </label>
+        <select
+          id="template-select"
+          className="input"
+          value={String(template.id)}
+          disabled={busy}
+          onChange={(event) => setSelectedTemplateId(Number(event.target.value))}
+        >
+          {templates.map((item) => (
+            <option key={item.id} value={String(item.id)}>
+              {item.name} · {item.total_items} пунктов
+            </option>
+          ))}
+        </select>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={openRenameTemplate}>
+            <PencilIcon className="h-3.5 w-3.5" />
+            Переименовать
+          </button>
+          <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={openAddTemplate}>
+            <PlusIcon className="h-4 w-4" />
+            Новый шаблон
+          </button>
+        </div>
+      </section>
+
       {template.zones.length === 0 ? (
         <section className="card p-6 text-center">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-50 text-brand-700">
@@ -420,7 +512,9 @@ export function TemplatePage() {
           <p className="mt-1.5 text-xs text-slate-500">
             {dialog?.type === 'addItem' || dialog?.type === 'renameItem'
               ? 'От 2 до 100 символов, без повторов в зоне.'
-              : 'От 2 до 50 символов, без повторов в шаблоне.'}
+              : dialog?.type === 'addTemplate' || dialog?.type === 'renameTemplate'
+                ? 'От 2 до 50 символов, без повторов среди шаблонов.'
+                : 'От 2 до 50 символов, без повторов в шаблоне.'}
           </p>
         </form>
       </Dialog>

@@ -23,7 +23,7 @@ export function ReportPage() {
     queryFn: () => api<Report>(`/report?start=${start}&end=${end}`),
     enabled: Boolean(start && end),
     retry: false,
-    refetchInterval: 15000,
+    refetchInterval: 5000,
     refetchIntervalInBackground: true,
   })
   const report = reportQuery.data
@@ -32,7 +32,7 @@ export function ReportPage() {
     <PageShell
       title="Отчёт"
       backFallback="/history"
-      subtitle="Пропущенные пункты за период. По умолчанию — последние 30 дней, включая сегодняшний."
+      subtitle="Пропущенные пункты за период — каждая уборка учитывается отдельно. По умолчанию — последние 30 дней, включая сегодняшний."
     >
       <section className="card p-4">
         <div className="grid grid-cols-2 gap-3">
@@ -102,7 +102,7 @@ export function ReportPage() {
           </div>
 
           <div className="mb-3 mt-6 flex items-end justify-between gap-2">
-            <h2 className="section-title">Пропущенные пункты</h2>
+            <h2 className="section-title">Пропущенные пункты по уборкам</h2>
             <span className="text-[11px] text-slate-500">по убыванию доли</span>
           </div>
 
@@ -115,18 +115,31 @@ export function ReportPage() {
               {report.rows.map((row) => {
                 const high = row.percent >= 50
                 return (
-                  <article key={`${row.zone_name}\u0000${row.item_name}`} className="card p-4">
+                  <article key={row.cleaning_id} className="card p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <p className="text-xs font-medium text-slate-500">{row.zone_name}</p>
+                        <p className="text-xs font-medium text-slate-500">
+                          {row.date_label}, {row.start_time} · {row.place}
+                        </p>
                         <p className="mt-0.5 break-words text-[15px] font-bold leading-snug text-slate-900">
-                          {row.item_name}
+                          {row.template_name ?? 'Уборка офиса'}
+                        </p>
+                        <p className="mt-0.5 text-xs text-slate-500">
+                          {row.executor_name ?? 'Исполнитель не назначен'}
                         </p>
                       </div>
                       <p className={'shrink-0 text-2xl font-extrabold ' + (high ? 'text-rose-600' : 'text-amber-600')}>
                         {row.percent} %
                       </p>
                     </div>
+                    <ul className="mt-3 space-y-1 text-sm text-slate-700">
+                      {row.missed_items.map((item, index) => (
+                        <li key={`${item.zone_name}:${item.item_name}:${index}`} className="break-words">
+                          <span className="text-slate-500">{item.zone_name} · </span>
+                          {item.item_name}
+                        </li>
+                      ))}
+                    </ul>
                     <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100">
                       <div
                         className={'h-full rounded-full ' + (high ? 'bg-rose-500' : 'bg-amber-400')}
@@ -135,9 +148,9 @@ export function ReportPage() {
                     </div>
                     <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
                       <span>
-                        Не выполнен: {row.missed_count} из {row.total_count}
+                        Пропущено: {row.missed_count} из {row.total_count}
                       </span>
-                      <span>{row.percent} % завершённых уборок</span>
+                      <span>{row.percent} % пунктов уборки</span>
                     </div>
                   </article>
                 )

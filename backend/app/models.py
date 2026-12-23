@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Any
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -14,6 +15,7 @@ from sqlalchemy import (
     MetaData,
     String,
     Text,
+    Time,
     UniqueConstraint,
     func,
     text,
@@ -84,6 +86,8 @@ class StaffInvitation(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    # null — обычный сотрудник; cleaning_responsible — роль выдаётся при регистрации.
+    role_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_by_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -176,12 +180,31 @@ class ExecutorInvitation(Base):
     )
 
 
-class TemplateZone(Base):
-    __tablename__ = "template_zones"
+class CleaningTemplate(Base):
+    __tablename__ = "cleaning_templates"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(50), nullable=False)
     name_key: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
+    )
+
+
+class TemplateZone(Base):
+    __tablename__ = "template_zones"
+    __table_args__ = (
+        UniqueConstraint("template_id", "name_key", name="uq_template_zones_template_name_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    template_id: Mapped[int] = mapped_column(
+        ForeignKey("cleaning_templates.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(50), nullable=False)
+    name_key: Mapped[str] = mapped_column(String(50), nullable=False)
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -208,16 +231,6 @@ class TemplateItem(Base):
     )
 
 
-class TemplateState(Base):
-    __tablename__ = "template_state"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
-    )
-
-
 class ScheduleSettings(Base):
     __tablename__ = "schedule_settings"
 
@@ -237,12 +250,33 @@ class ScheduleSettings(Base):
 class ReminderSettings(Base):
     __tablename__ = "reminder_settings"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    template_id: Mapped[int] = mapped_column(
+        ForeignKey("cleaning_templates.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
+    )
     text: Mapped[str | None] = mapped_column(String(500), nullable=True)
     time_minute: Mapped[int] = mapped_column(Integer, nullable=False, default=16 * 60)
+    recipients_all: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
+    )
+
+
+class ReminderRecipient(Base):
+    __tablename__ = "reminder_recipients"
+    __table_args__ = (
+        UniqueConstraint(
+            "reminder_settings_id", "user_id", name="uq_reminder_recipients_settings_user"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    reminder_settings_id: Mapped[int] = mapped_column(
+        ForeignKey("reminder_settings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
 
 
@@ -253,20 +287,75 @@ class RepeatSkipDate(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
 
 
+class CleaningRepeat(Base):
+    """Серия повторов: независимая настройка «сколько уборок создать»."""
+
+    __tablename__ = "cleaning_repeats"
+    __table_args__ = (
+        CheckConstraint(
+            "total_count >= 1 AND total_count <= 100", name="total_count_range"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    executor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("executors.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    template_id: Mapped[int] = mapped_column(
+        ForeignKey("cleaning_templates.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    start_time: Mapped[time] = mapped_column(Time, nullable=False)
+    place: Mapped[str] = mapped_column(String(200), nullable=False)
+    weekdays: Mapped[list[int]] = mapped_column(JSONB, nullable=False, default=list)
+    total_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
 class Cleaning(Base):
     __tablename__ = "cleanings"
     __table_args__ = (
-        # На одну дату может быть только одна неудалённая (не отменённая) уборка.
+        # Точная копия запрещена: тот же исполнитель, дата, время и место.
+        # Отменённая уборка не занимает слот. NULL-исполнитель — отдельный индекс.
         Index(
-            "uq_cleanings_active_date",
+            "uq_cleanings_slot_executor",
+            "executor_id",
             "date",
+            "start_time",
+            "place",
             unique=True,
-            postgresql_where=text("status <> 'cancelled'"),
+            postgresql_where=text("status <> 'cancelled' AND executor_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_cleanings_slot_unassigned",
+            "date",
+            "start_time",
+            "place",
+            unique=True,
+            postgresql_where=text("status <> 'cancelled' AND executor_id IS NULL"),
         ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    template_id: Mapped[int] = mapped_column(
+        ForeignKey("cleaning_templates.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+        default=1,
+    )
+    start_time: Mapped[time] = mapped_column(Time, nullable=False, default=time(9, 0))
+    place: Mapped[str] = mapped_column(String(200), nullable=False, default="Офис")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="planned", index=True)
     executor_id: Mapped[int | None] = mapped_column(
         ForeignKey("executors.id", ondelete="SET NULL"), nullable=True, index=True
@@ -274,6 +363,9 @@ class Cleaning(Base):
     executor_overridden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     origin: Mapped[str] = mapped_column(String(16), nullable=False, default="one_off")
     repeat_managed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    repeat_id: Mapped[int | None] = mapped_column(
+        ForeignKey("cleaning_repeats.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     hidden_from_schedule: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_by_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -411,14 +503,17 @@ __all__ = [
     "PendingRegistration",
     "TelegramAuthNonce",
     "BotConnectToken",
+    "BotLoginRequest",
     "Executor",
     "ExecutorInvitation",
+    "CleaningTemplate",
     "TemplateZone",
     "TemplateItem",
-    "TemplateState",
     "ScheduleSettings",
     "ReminderSettings",
+    "ReminderRecipient",
     "RepeatSkipDate",
+    "CleaningRepeat",
     "Cleaning",
     "CleaningItem",
     "ExecutorAccessLink",

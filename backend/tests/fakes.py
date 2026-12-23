@@ -43,23 +43,33 @@ class FakeCalendarGateway:
         self.missing: set[str] = set()
         self.fail_next: Exception | None = None
 
-    async def create_event(self, day, cleaning_id: int) -> str:
+    async def create_event(self, cleaning) -> str:
         if self.fail_next is not None:
             exc, self.fail_next = self.fail_next, None
             raise exc
-        event_id = f"event-{cleaning_id}"
-        self.events[event_id] = {"date": day.isoformat(), "cleaning_id": cleaning_id}
-        self.created.append((event_id, day.isoformat()))
+        event_id = f"event-{cleaning.id}"
+        self.events[event_id] = {
+            "date": cleaning.date.isoformat(),
+            "start_time": cleaning.start_time.isoformat(),
+            "place": cleaning.place,
+            "cleaning_id": cleaning.id,
+        }
+        self.created.append((event_id, cleaning.date.isoformat()))
         return event_id
 
-    async def update_event(self, event_id: str, day) -> None:
+    async def update_event(self, event_id: str, cleaning) -> None:
         if self.fail_next is not None:
             exc, self.fail_next = self.fail_next, None
             raise exc
         if event_id in self.missing:
             raise CalendarEventGone()
-        self.events[event_id] = {"date": day.isoformat(), "cleaning_id": self.events.get(event_id, {}).get("cleaning_id")}
-        self.updated.append((event_id, day.isoformat()))
+        self.events[event_id] = {
+            "date": cleaning.date.isoformat(),
+            "start_time": cleaning.start_time.isoformat(),
+            "place": cleaning.place,
+            "cleaning_id": cleaning.id,
+        }
+        self.updated.append((event_id, cleaning.date.isoformat()))
 
     async def delete_event(self, event_id: str) -> None:
         if self.fail_next is not None:
