@@ -9,7 +9,10 @@ export function useMeQuery() {
     queryKey: ['me'],
     queryFn: () => api<Me>('/auth/me'),
     retry: false,
-    refetchInterval: 10000,
+    // На экране входа сессии нет: не долбим /auth/me (401) каждые 5 секунд,
+    // иначе лишние рендеры могут сбросить ожидание подтверждения bot_login.
+    // После входа профиль обновляется каждые 5 секунд.
+    refetchInterval: (query) => (query.state.data ? LIVE_INTERVAL : false),
     refetchIntervalInBackground: true,
   })
 }

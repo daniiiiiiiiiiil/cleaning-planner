@@ -7,7 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.schemas import CompleteIn, ItemUpdateIn
 from app.config import settings
 from app.db import get_db
-from app.services.auth import assert_staff_invitation_valid
 from app.services.cleanings import (
     complete_via_link,
     get_executor_link_view,
@@ -32,12 +31,6 @@ async def public_config():
         "company_timezone": settings.company_timezone,
         "telegram_auth_max_age_seconds": settings.telegram_auth_max_age_seconds,
     }
-
-
-@router.get("/public/invitations/{token}")
-async def invitation_status(token: str, db: AsyncSession = Depends(get_db)):
-    await assert_staff_invitation_valid(db, token)
-    return {"valid": True}
 
 
 @router.get("/public/executor-link/{token}")

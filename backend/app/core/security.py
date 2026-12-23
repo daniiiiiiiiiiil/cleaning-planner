@@ -41,7 +41,3 @@ def telegram_bot_link(payload: str) -> str:
 
 def executor_link(token: str) -> str:
     return public_url(f"e/{token}")
-
-
-def invite_link(token: str) -> str:
-    return public_url(f"invite/{token}")

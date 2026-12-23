@@ -13,17 +13,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.constants import (
     MSG_ACCESS_ONLY_STAFF,
-    MSG_INVITE_EXPIRED,
     ROLE_CLEANING,
     ROLE_LABELS,
     SPECIAL_ROLES,
 )
 from app.core.errors import ApiError
 from app.core.security import hash_token, new_token
-from app.core.validation import name_key, require_length
 from app.models import (
     BotConnectToken,
-    PendingRegistration,
     StaffInvitation,
     TelegramAuthNonce,
     User,
@@ -31,10 +28,6 @@ from app.models import (
     UserSession,
 )
 from app.core.timeutils import now_utc
-
-MAX_NAME_LENGTH = 60
-MAX_NAME_MESSAGE = "Имя: от 2 до 60 символов"
-
 
 def _now(now: datetime | None) -> datetime:
     return now or now_utc()
@@ -202,21 +195,6 @@ async def revoke_all_sessions(db: AsyncSession, user_id: int, now: datetime | No
     )
 
 
-def _invitation_is_valid(invitation: StaffInvitation, now: datetime) -> bool:
-    return (
-        invitation.used_at is None
-        and _as_utc(invitation.expires_at) > now
-    )
-
-
-async def get_staff_invitation(db: AsyncSession, raw_token: str) -> StaffInvitation | None:
-    return (
-        await db.execute(
-            select(StaffInvitation).where(StaffInvitation.token_hash == hash_token(raw_token))
-        )
-    ).scalar_one_or_none()
-
-
 async def _assign_invitation_role(
     db: AsyncSession, invitation: StaffInvitation, user: User, now: datetime
 ) -> None:
@@ -232,24 +210,19 @@ async def _assign_invitation_role(
         db.add(UserRole(user_id=user.id, role=role, created_at=now))
 
 
-async def assert_staff_invitation_valid(db: AsyncSession, raw_token: str | None) -> None:
-    if not raw_token:
-        raise ApiError(410, MSG_INVITE_EXPIRED)
-    invitation = await get_staff_invitation(db, raw_token)
-    if invitation is None or not _invitation_is_valid(invitation, now_utc()):
-        raise ApiError(410, MSG_INVITE_EXPIRED)
-
-
 async def start_telegram_auth(
     db: AsyncSession,
     *,
     init_data: str | None = None,
     widget: dict | None = None,
-    invite_token: str | None = None,
     bot_secret: str | None = None,
     now: datetime | None = None,
 ) -> dict:
-    """Проверить данные Telegram, защититься от повтора, войти или начать регистрацию."""
+    """Проверить данные Telegram, защититься от повтора и войти существующему сотруднику.
+
+    Новых людей регистрирует только бот по ссылке ``invite_...``. Веб-регистрации
+    по приглашению больше нет; этот вход доступен лишь уже созданному человеку.
+    """
     now = _now(now)
     if init_data:
         identity = verify_webapp_init_data(init_data, now=now)
@@ -266,96 +239,14 @@ async def start_telegram_auth(
     user = (
         await db.execute(select(User).where(User.telegram_user_id == identity["telegram_user_id"]))
     ).scalar_one_or_none()
-    if user is not None:
-        if not user.is_enabled:
-            raise ApiError(403, MSG_ACCESS_ONLY_STAFF)
-        if invite_token:
-            invitation = await get_staff_invitation(db, invite_token)
-            if invitation is not None and _invitation_is_valid(invitation, now):
-                invitation.used_at = now
-                invitation.used_by_user_id = user.id
-                await _assign_invitation_role(db, invitation, user, now)
-                await db.commit()
-        if identity.get("username"):
-            user.telegram_username = identity["username"]
-            await db.commit()
-        return {"status": "authenticated", "user_id": user.id}
-
-    if not invite_token:
+    if user is None:
         raise ApiError(403, MSG_ACCESS_ONLY_STAFF)
-    invitation = await get_staff_invitation(db, invite_token)
-    if invitation is None or not _invitation_is_valid(invitation, now):
-        raise ApiError(410, MSG_INVITE_EXPIRED)
-    pending_raw = new_token()
-    pending = PendingRegistration(
-        token_hash=hash_token(pending_raw),
-        invitation_id=invitation.id,
-        telegram_user_id=identity["telegram_user_id"],
-        telegram_username=identity.get("username"),
-        created_at=now,
-        expires_at=now + timedelta(minutes=settings.pending_registration_ttl_minutes),
-    )
-    db.add(pending)
+    if not user.is_enabled:
+        raise ApiError(403, MSG_ACCESS_ONLY_STAFF)
+    if identity.get("username"):
+        user.telegram_username = identity["username"]
     await db.commit()
-    return {"status": "registration_required", "registration_token": pending_raw}
-
-
-async def complete_registration(
-    db: AsyncSession,
-    *,
-    registration_token: str,
-    full_name: str,
-    ip: str | None = None,
-    user_agent: str | None = None,
-    now: datetime | None = None,
-) -> tuple[User, str]:
-    now = _now(now)
-    cleaned = require_length(full_name, "Имя", 2, MAX_NAME_LENGTH)
-    pending = (
-        await db.execute(
-            select(PendingRegistration)
-            .where(PendingRegistration.token_hash == hash_token(registration_token or ""))
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
-    if pending is None or pending.completed_at is not None or _as_utc(pending.expires_at) <= now:
-        raise ApiError(410, MSG_INVITE_EXPIRED)
-    invitation = (
-        await db.execute(
-            select(StaffInvitation)
-            .where(StaffInvitation.id == pending.invitation_id)
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
-    if invitation is None or not _invitation_is_valid(invitation, now):
-        raise ApiError(410, MSG_INVITE_EXPIRED)
-    existing_user = (
-        await db.execute(select(User).where(User.telegram_user_id == pending.telegram_user_id))
-    ).scalar_one_or_none()
-    if existing_user is not None:
-        raise ApiError(410, MSG_INVITE_EXPIRED)
-    key = name_key(cleaned)
-    duplicate = (await db.execute(select(User).where(User.name_key == key))).scalar_one_or_none()
-    if duplicate is not None:
-        raise ApiError(422, "Имя: такой человек уже есть, добавьте отчество")
-    user = User(
-        telegram_user_id=pending.telegram_user_id,
-        telegram_username=pending.telegram_username,
-        full_name=cleaned,
-        name_key=key,
-        is_enabled=True,
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(user)
-    await db.flush()
-    await _assign_invitation_role(db, invitation, user, now)
-    invitation.used_at = now
-    invitation.used_by_user_id = user.id
-    pending.completed_at = now
-    raw_session = await create_session(db, user, ip=ip, user_agent=user_agent, now=now)
-    await db.commit()
-    return user, raw_session
+    return {"status": "authenticated", "user_id": user.id}
 
 
 async def create_bot_connect_link(

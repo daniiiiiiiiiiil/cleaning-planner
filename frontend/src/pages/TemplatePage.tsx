@@ -6,9 +6,11 @@ import type { TemplateResponse, TemplateSummary } from '../lib/types'
 import { useMutationError } from '../lib/useMutationError'
 import { useToast } from '../components/Toast'
 import { ConfirmDialog, Dialog, ErrorCard, FieldError, PageShell, Spinner } from '../components/ui'
+import { ReminderSettingsPanel } from './ReminderSettingsPage'
 import {
   ArrowDownIcon,
   ArrowUpIcon,
+  ClockIcon,
   PencilIcon,
   PlusIcon,
   TrashIcon,
@@ -44,6 +46,7 @@ export function TemplatePage() {
   const [deleting, setDeleting] = useState(false)
   const [reorderKey, setReorderKey] = useState<string | null>(null)
   const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(null)
+  const [reminderOpen, setReminderOpen] = useState(false)
 
   const templatesQuery = useQuery<{ items: TemplateSummary[] }>({
     queryKey: ['templates'],
@@ -302,10 +305,16 @@ export function TemplatePage() {
       backFallback="/"
       subtitle="Шаблонов может быть несколько. Правки не меняют уже созданные чек-листы."
       right={
-        <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={openAddZone}>
-          <PlusIcon className="h-4 w-4" />
-          Добавить
-        </button>
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => setReminderOpen(true)}>
+            <ClockIcon className="h-4 w-4" />
+            Напоминание
+          </button>
+          <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={openAddZone}>
+            <PlusIcon className="h-4 w-4" />
+            Добавить
+          </button>
+        </div>
       }
     >
       <section className="card mb-4 p-4">
@@ -342,9 +351,11 @@ export function TemplatePage() {
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-50 text-brand-700">
             <PlusIcon className="h-6 w-6" />
           </div>
-          <h2 className="mt-4 text-xl font-bold text-slate-900">Шаблон пока пуст</h2>
+          <h2 className="mt-4 text-xl font-semibold tracking-[-0.02em] text-ink">
+            Сначала добавьте в шаблон хотя бы один пункт
+          </h2>
           <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-slate-500">
-            Добавьте первую зону и пункты. Без хотя бы одного пункта назначить уборку нельзя.
+            Добавьте первую зону и пункты. Без пунктов назначить уборку по этому шаблону нельзя.
           </p>
           <button type="button" className="btn-primary mt-5 w-full" onClick={openAddZone}>
             Добавить зону
@@ -352,6 +363,11 @@ export function TemplatePage() {
         </section>
       ) : (
         <div className="space-y-4">
+          {template.is_empty && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900" role="status">
+              Сначала добавьте в шаблон хотя бы один пункт
+            </div>
+          )}
           {template.zones.map((zone, zoneIndex) => (
             <section key={zone.id} className="card p-4">
               <div className="flex items-start justify-between gap-2">
@@ -542,6 +558,14 @@ export function TemplatePage() {
         onCancel={() => setDeleteState(null)}
         onConfirm={() => void confirmDelete()}
       />
+      <Dialog
+        open={reminderOpen}
+        title={`Напоминание · ${template.name}`}
+        size="lg"
+        onClose={() => setReminderOpen(false)}
+      >
+        <ReminderSettingsPanel templateId={template.id} embedded />
+      </Dialog>
     </PageShell>
   )
 }

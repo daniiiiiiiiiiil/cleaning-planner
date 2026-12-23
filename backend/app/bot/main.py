@@ -6,6 +6,7 @@ import os
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.exceptions import TelegramConflictError
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -18,6 +19,10 @@ from app.services.jobs import touch_heartbeat
 
 logger = logging.getLogger("app.bot")
 router = Router()
+TELEGRAM_CONFLICT_MESSAGE = (
+    "Бот с этим токеном уже запущен в другом месте. "
+    "Остановите другой экземпляр бота или укажите другой TELEGRAM_BOT_TOKEN."
+)
 
 
 @router.message(CommandStart())
@@ -43,6 +48,7 @@ async def on_start(message: Message, command: CommandObject) -> None:
             command.args or "",
             message.from_user.id,
             message.chat.id,
+            message.from_user.username,
         )
 
     await message.answer(reply)
@@ -51,8 +57,15 @@ async def on_start(message: Message, command: CommandObject) -> None:
 @router.callback_query(F.data.startswith("login:"))
 async def on_login_confirm(callback: CallbackQuery) -> None:
     code = callback.data.removeprefix("login:")
+    telegram_chat_id = callback.message.chat.id if callback.message else callback.from_user.id
     async with SessionLocal() as db:
-        ok = await bot_login.confirm(db, code, callback.from_user.id, callback.from_user.username)
+        ok = await bot_login.confirm(
+            db,
+            code,
+            callback.from_user.id,
+            callback.from_user.username,
+            telegram_chat_id,
+        )
 
     await callback.answer()
     if callback.message:
@@ -99,6 +112,14 @@ async def heartbeat_loop() -> None:
             logger.exception("Не удалось обновить heartbeat бота")
 
         await asyncio.sleep(30)
+
+
+async def start_polling(dispatcher: Dispatcher, bot: Bot) -> None:
+    """Запустить polling и объяснить конфликт второго экземпляра с тем же токеном."""
+    try:
+        await dispatcher.start_polling(bot)
+    except TelegramConflictError:
+        logger.error(TELEGRAM_CONFLICT_MESSAGE)
 
 
 async def main() -> None:
@@ -155,7 +176,7 @@ async def main() -> None:
     try:
         logger.info("Telegram bot starting...")
 
-        await dispatcher.start_polling(bot)
+        await start_polling(dispatcher, bot)
 
     finally:
         heartbeat.cancel()

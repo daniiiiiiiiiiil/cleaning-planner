@@ -6,7 +6,7 @@ import { weekdayLabel } from '../lib/dates'
 import type { CleaningDetail, CleaningItem } from '../lib/types'
 import { useMutationError } from '../lib/useMutationError'
 import { useToast } from './Toast'
-import { CheckIcon } from './Icons'
+import { CheckIcon, CommentIcon } from './Icons'
 import { ConfirmDialog, Dialog, FieldError, StatusChip } from './ui'
 
 interface CleaningViewProps {
@@ -133,34 +133,33 @@ export function CleaningView({ detail, mode, token, queryKey }: CleaningViewProp
   return (
     <div className="space-y-4">
       <section className="card overflow-hidden">
-        <div className="bg-gradient-to-br from-brand-700 via-brand-700 to-brand-800 p-5 text-white">
+        <div className="p-5 sm:p-6">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-brand-100">
+              <p className="text-xs font-medium uppercase tracking-[0.16em] text-slate-400">
                 {detail.is_today ? 'Сегодня' : 'Уборка'}
               </p>
-              <h2 className="mt-1 text-3xl font-extrabold tracking-tight">{detail.date_label}</h2>
-              <p className="mt-0.5 text-sm text-brand-100">
-                {weekdayLabel(detail.date)} · {detail.start_time}
+              <h2 className="mt-1 text-[28px] font-semibold leading-tight tracking-[-0.04em] text-ink sm:text-[36px]">
+                {detail.date_label}
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                {weekdayLabel(detail.date)} · {detail.start_time} · {detail.place}
               </p>
-              <p className="mt-1 text-sm text-brand-100">
-                Место: {detail.place}
-                {detail.template_name ? ` · ${detail.template_name}` : ''}
-              </p>
+              {detail.template_name && <p className="mt-0.5 text-sm text-slate-500">{detail.template_name}</p>}
             </div>
-            <StatusChipDark status={detail.status} label={detail.status_label} />
+            <StatusChip status={detail.status} label={detail.status_label} />
           </div>
-          <p className="mt-5 text-2xl font-bold">
+          <p className="mt-5 text-[22px] font-semibold tracking-[-0.02em] text-ink">
             выполнено {detail.counts.done} из {detail.counts.total}
           </p>
-          <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/20" aria-hidden="true">
-            <div className="h-full rounded-full bg-white transition-all" style={{ width: `${percent}%` }} />
+          <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#f5f5f5]" aria-hidden="true">
+            <div className="h-full rounded-full bg-ink transition-all" style={{ width: `${percent}%` }} />
           </div>
           {detail.executor && (
-            <p className="mt-3 text-sm text-brand-100">Исполнитель: {detail.executor.name}</p>
+            <p className="mt-3 text-sm text-slate-500">Исполнитель: {detail.executor.name}</p>
           )}
           {!detail.executor && detail.status !== 'cancelled' && (
-            <p className="mt-3 text-sm text-brand-100">Исполнитель не назначен</p>
+            <p className="mt-3 text-sm text-slate-500">Исполнитель не назначен</p>
           )}
         </div>
         {detail.completed_label && (
@@ -199,7 +198,7 @@ export function CleaningView({ detail, mode, token, queryKey }: CleaningViewProp
 
       {detail.zones.map((zone) => (
         <section key={zone.name} className="card p-4">
-          <h3 className="px-1 text-sm font-bold uppercase tracking-wide text-slate-500">{zone.name}</h3>
+          <h3 className="px-1 text-sm font-semibold uppercase tracking-wide text-slate-500">{zone.name}</h3>
           <div className="mt-1 divide-y divide-slate-100">
             {zone.items.map((item) => (
               <div key={item.id} className="flex items-start gap-3 py-3.5">
@@ -211,7 +210,7 @@ export function CleaningView({ detail, mode, token, queryKey }: CleaningViewProp
                   disabled={!editable || busy}
                   onClick={() => void toggleItem(item)}
                   className={
-                    'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border-2 transition ' +
+                    'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 transition ' +
                     (item.is_checked
                       ? 'border-brand-700 bg-brand-700 text-white'
                       : 'border-slate-300 bg-white text-transparent') +
@@ -225,7 +224,7 @@ export function CleaningView({ detail, mode, token, queryKey }: CleaningViewProp
                   <p
                     className={
                       'break-words text-[15px] font-medium leading-snug ' +
-                      (item.is_checked ? 'text-slate-900' : 'text-slate-700')
+                      (item.is_checked ? 'text-slate-400' : 'text-ink')
                     }
                   >
                     {item.item_name}
@@ -244,11 +243,13 @@ export function CleaningView({ detail, mode, token, queryKey }: CleaningViewProp
                   {editable && (
                     <button
                       type="button"
-                      className="mt-2 text-xs font-semibold text-brand-700 hover:text-brand-900 disabled:opacity-50"
+                      className="icon-btn mt-2 h-8 min-w-8"
+                      aria-label={item.comment ? `Изменить комментарий: ${item.item_name}` : `Добавить комментарий: ${item.item_name}`}
+                      title={item.comment ? 'Изменить комментарий' : 'Добавить комментарий'}
                       disabled={busy}
                       onClick={() => openComment(item)}
                     >
-                      {item.comment ? 'Изменить комментарий' : 'Добавить комментарий'}
+                      <CommentIcon className="h-4 w-4" />
                     </button>
                   )}
                 </div>
@@ -325,16 +326,4 @@ export function CleaningView({ detail, mode, token, queryKey }: CleaningViewProp
       </Dialog>
     </div>
   )
-}
-
-function StatusChipDark({ status, label }: { status: string; label: string }) {
-  const style =
-    status === 'completed'
-      ? 'bg-white/20 text-white'
-      : status === 'not_done'
-        ? 'bg-rose-500/80 text-white'
-        : status === 'cancelled'
-          ? 'bg-white/20 text-white'
-          : 'bg-white/15 text-white'
-  return <span className={'chip shrink-0 ' + style}>{label}</span>
 }

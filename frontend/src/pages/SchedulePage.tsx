@@ -18,7 +18,7 @@ function weekdayList(days: number[]): string {
     .join(', ')
 }
 
-export function SchedulePage() {
+export function SchedulePage({ embedded = false }: { embedded?: boolean } = {}) {
   const queryClient = useQueryClient()
   const toast = useToast()
   const handleError = useMutationError()
@@ -304,11 +304,14 @@ export function SchedulePage() {
     <PageShell
       title="Расписание"
       backFallback="/"
+      embedded={embedded}
       right={
-        <Link to="/schedule/reminder" className="btn-secondary btn-sm">
-          <ClockIcon className="h-4 w-4" />
-          Напоминание
-        </Link>
+        embedded ? undefined : (
+          <Link to="/schedule/reminder" className="btn-secondary btn-sm">
+            <ClockIcon className="h-4 w-4" />
+            Напоминание
+          </Link>
+        )
       }
     >
       <section className="card p-5">

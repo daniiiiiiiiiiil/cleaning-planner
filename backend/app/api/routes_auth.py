@@ -1,18 +1,18 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.cookies import clear_session_cookie, client_ip, set_session_cookie
 from app.api.deps import AuthContext, get_auth, request_raw_session
-from app.api.schemas import BotLoginStatusIn, CompleteRegistrationIn, TelegramAuthIn
+from app.api.schemas import BotLoginStatusIn, TelegramAuthIn
 from app.config import settings
 from app.core.constants import ROLE_LABELS
 from app.db import get_db
 from app.models import User
 from app.services import bot_login
 from app.services.auth import (
-    complete_registration,
     create_bot_connect_link,
     create_session,
     revoke_session_by_token,
@@ -34,11 +34,8 @@ async def telegram_auth(
         db,
         init_data=payload.init_data,
         widget=payload.widget,
-        invite_token=payload.invite_token,
         bot_secret=payload.bot_secret,
     )
-    if result["status"] == "registration_required":
-        return result
     user = await db.get(User, result["user_id"])
     if user is None or not user.is_enabled:
         from app.core.constants import MSG_ACCESS_ONLY_STAFF
@@ -67,24 +64,6 @@ async def bot_login_status(payload: BotLoginStatusIn, db: AsyncSession = Depends
     return {"confirmed": request.telegram_user_id is not None}
 
 
-@router.post("/register")
-async def register(
-    payload: CompleteRegistrationIn,
-    request: Request,
-    response: Response,
-    db: AsyncSession = Depends(get_db),
-):
-    user, raw = await complete_registration(
-        db,
-        registration_token=payload.registration_token,
-        full_name=payload.full_name,
-        ip=client_ip(request),
-        user_agent=request.headers.get("user-agent"),
-    )
-    set_session_cookie(response, raw)
-    return {"status": "authenticated", "user": await user_public(db, user)}
-
-
 @router.post("/logout")
 async def logout(request: Request, response: Response, db: AsyncSession = Depends(get_db)):
     raw = request_raw_session(request)
@@ -108,3 +87,12 @@ async def me(ctx: AuthContext = Depends(get_auth), db: AsyncSession = Depends(ge
 async def connect_bot(ctx: AuthContext = Depends(get_auth), db: AsyncSession = Depends(get_db)):
     url = await create_bot_connect_link(db, ctx.user)
     return {"url": url, "telegram_bot_username": settings.telegram_bot_username}
+
+
+@router.get("/connect-bot")
+async def connect_bot_redirect(
+    ctx: AuthContext = Depends(get_auth), db: AsyncSession = Depends(get_db)
+):
+    """Обычная ссылка <a href> для профиля: без window.open и popup-блокировок."""
+    url = await create_bot_connect_link(db, ctx.user)
+    return RedirectResponse(url, status_code=302)

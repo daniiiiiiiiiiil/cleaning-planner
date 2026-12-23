@@ -16,7 +16,7 @@ from app.core.constants import (
 )
 from app.db import SessionLocal
 from app.models import StaffInvitation, User, UserSession
-from app.services.bot_actions import handle_bot_start
+from app.services.bot_actions import handle_bot_start, handle_bot_text
 from app.services.users import register_disable_blocker, unregister_disable_blocker
 from tests.conftest import ADMIN_TG_ID, new_client
 from tests.helpers import (
@@ -62,92 +62,72 @@ async def test_staff_invitation_flow_and_expiry(client):
     r = await client.post("/api/users/invitations")
     assert r.status_code == 200
     body = r.json()
-    assert body["url"].startswith("https://testserver/invite/")
-    token = body["url"].rsplit("/", 1)[-1]
+    assert body["url"].startswith("https://t.me/office_test_bot?start=invite_")
+    payload = body["url"].split("start=", 1)[1]
     expires = datetime.fromisoformat(body["expires_at"])
     assert abs((expires - datetime.now(timezone.utc)) - timedelta(days=7)) < timedelta(minutes=1)
 
-    # Публичная проверка ссылки
-    r = await client.get(f"/api/public/invitations/{token}")
-    assert r.status_code == 200
+    # Старой веб-страницы регистрации больше нет.
+    assert (await client.get(f"/api/public/invitations/{payload}")).status_code == 404
+    assert (await client.post("/api/auth/register", json={})).status_code == 404
 
     async with new_client() as emp:
-        r = await emp.post(
-            "/api/auth/telegram",
-            json={"widget": make_widget(2001, username="ivan"), "invite_token": token},
-        )
-        assert r.status_code == 200, r.text
-        assert r.json()["status"] == "registration_required"
-        reg_token = r.json()["registration_token"]
-        # Неверная длина имени
-        r = await emp.post(
-            "/api/auth/register", json={"registration_token": reg_token, "full_name": " А "}
-        )
-        assert r.status_code == 422
-        assert r.json()["detail"] == "Имя: от 2 до 60 символов"
-        # Имя с пробелами по краям сохраняется обрезанным
-        r = await emp.post(
-            "/api/auth/register",
-            json={"registration_token": reg_token, "full_name": "  Иван Петров  "},
-        )
-        assert r.status_code == 200, r.text
-        assert r.json()["user"]["full_name"] == "Иван Петров"
-        info = await me(emp)
-        assert info["full_name"] == "Иван Петров"
-        assert info["roles"] == []
+        async with SessionLocal() as db:
+            reply = await handle_bot_start(db, payload, 2001, 2001, "ivan")
+        assert "Введите имя" in reply
+        async with SessionLocal() as db:
+            assert await handle_bot_text(db, 2001, " А ") == "Имя: от 2 до 60 символов"
+        async with SessionLocal() as db:
+            reply = await handle_bot_text(db, 2001, "  Иван Петров  ")
+        assert "зарегистрированы" in reply
+        assert settings.public_base_url.rstrip("/") in reply
+        info = await login_existing(emp, 2001, "ivan")
+        assert info["user"]["full_name"] == "Иван Петров"
+        me_info = await me(emp)
+        assert me_info["roles"] == []
+        assert me_info["bot_connected"] is True
+        async with SessionLocal() as db:
+            user = (await db.execute(select(User).where(User.telegram_user_id == 2001))).scalar_one()
+            assert user.telegram_chat_id == 2001
+            inv = (await db.execute(select(StaffInvitation))).scalar_one()
+            assert inv.used_at is not None and inv.used_by_user_id == user.id
 
         # Ссылка одноразовая: и страница, и повторное использование
-        r = await client.get(f"/api/public/invitations/{token}")
-        assert r.status_code == 410
-        assert r.json()["detail"] == MSG_INVITE_EXPIRED
-        async with new_client() as other:
-            r = await other.post(
-                "/api/auth/telegram",
-                json={"widget": make_widget(2002), "invite_token": token},
-            )
-            assert r.status_code == 410
-            assert r.json()["detail"] == MSG_INVITE_EXPIRED
+        async with SessionLocal() as db:
+            assert await handle_bot_start(db, payload, 2001, 2001) == MSG_INVITE_EXPIRED
+        async with SessionLocal() as db:
+            assert await handle_bot_start(db, payload, 2002, 2002) == MSG_INVITE_EXPIRED
 
 
 async def test_expired_invitation_message(client):
     await login_admin(client)
-    token = await invite_token(client)
+    payload = await invite_token(client)
     async with SessionLocal() as db:
         await db.execute(
             update(StaffInvitation).values(expires_at=datetime.now(timezone.utc) - timedelta(seconds=1))
         )
         await db.commit()
-    r = await client.get(f"/api/public/invitations/{token}")
-    assert r.status_code == 410
-    assert r.json()["detail"] == MSG_INVITE_EXPIRED
-    async with new_client() as emp:
-        r = await emp.post(
-            "/api/auth/telegram", json={"widget": make_widget(3001), "invite_token": token}
-        )
-        assert r.status_code == 410
-        assert r.json()["detail"] == MSG_INVITE_EXPIRED
+    async with SessionLocal() as db:
+        assert await handle_bot_start(db, payload, 3001, 3001) == MSG_INVITE_EXPIRED
+        assert await handle_bot_start(db, "invite_" + "0" * 32, 3001, 3001) == MSG_INVITE_EXPIRED
 
 
 async def test_duplicate_staff_name_message(client):
     await login_admin(client)
     async with new_client() as emp:
         await register_staff(emp, 4101, "Мария Иванова", inviter=client)
-    token = await invite_token(client)
-    async with new_client() as emp2:
-        r = await emp2.post(
-            "/api/auth/telegram", json={"widget": make_widget(4102), "invite_token": token}
-        )
-        reg = r.json()["registration_token"]
-        r = await emp2.post(
-            "/api/auth/register", json={"registration_token": reg, "full_name": "мария  иванова"}
-        )
-        assert r.status_code == 422
-        assert r.json()["detail"] == MSG_NAME_EXISTS
-        # Другой регистрационный токен с тем же приглашением тоже можно завершить до истечения
-        r = await emp2.post(
-            "/api/auth/register", json={"registration_token": reg, "full_name": "Мария Петрова"}
-        )
-        assert r.status_code == 200
+    payload = await invite_token(client)
+    async with SessionLocal() as db:
+        reply = await handle_bot_start(db, payload, 4102, 4102)
+    assert "Введите имя" in reply
+    async with SessionLocal() as db:
+        assert await handle_bot_text(db, 4102, "мария  иванова") == MSG_NAME_EXISTS
+    async with SessionLocal() as db:
+        reply = await handle_bot_text(db, 4102, "Мария Петрова")
+    assert "зарегистрированы" in reply
+    async with SessionLocal() as db:
+        users = (await db.execute(select(User).where(User.telegram_user_id.in_([4101, 4102])))).scalars().all()
+    assert len(users) == 2 and {u.full_name for u in users} == {"Мария Иванова", "Мария Петрова"}
 
 
 async def test_existing_user_login_logout_and_session_sliding(client):
@@ -228,8 +208,9 @@ async def test_people_roles_disable_and_blocker_interface(client):
         roles = {role["code"]: role for role in data["roles"]}
         assert roles["cleaning_responsible"]["holders_count"] == 1
         assert roles["cleaning_responsible"]["can_toggle"] is True
-        assert roles["procurement_responsible"]["has_holder"] is False
-        assert roles["procurement_responsible"]["can_assign_first"] is True
+        assert "procurement_responsible" not in roles
+        assert roles["accounting_admin"]["has_holder"] is False
+        assert roles["accounting_admin"]["can_assign_first"] is True
 
         # Выдать свою роль
         r = await client.patch(
@@ -244,7 +225,7 @@ async def test_people_roles_disable_and_blocker_interface(client):
 
         # Нельзя выдать чужую роль (нет у смотрящего)
         r = await emp.patch(
-            f"/api/users/{emp_id}/roles/procurement_responsible",
+            f"/api/users/{emp_id}/roles/accounting_admin",
             json={"enabled": True, "version": emp_version},
         )
         assert r.status_code == 403
@@ -357,21 +338,21 @@ async def test_last_holder_and_first_holder_rules(client):
 
     # SYSTEM_ADMIN назначает первого обладателя роли, пока её нет ни у кого
     r = await client.post(
-        "/api/system/roles/procurement_responsible/first-holder",
+        "/api/system/roles/accounting_admin/first-holder",
         json={"user_id": second_user["id"], "version": second_version},
     )
     assert r.status_code == 200, r.text
-    assert "procurement_responsible" in r.json()["roles"]
+    assert "accounting_admin" in r.json()["roles"]
     # Повторно первого назначить нельзя
     r = await client.post(
-        "/api/system/roles/procurement_responsible/first-holder",
+        "/api/system/roles/accounting_admin/first-holder",
         json={"user_id": third_user["id"], "version": third_user["version"]},
     )
     assert r.status_code == 409
 
     # Нельзя распоряжаться ролью, которой у смотрящего нет
-    r = await second.patch(
-        f"/api/users/{third_user['id']}/roles/accounting_admin",
+    r = await client.patch(
+        f"/api/users/{third_user['id']}/roles/cleaning_responsible",
         json={"enabled": True, "version": third_user["version"]},
     )
     assert r.status_code == 403
@@ -416,10 +397,10 @@ async def test_bot_connect_flow_and_people_label(client):
     r = await client.get("/api/users")
     assert next(u for u in r.json()["users"] if u["id"] == admin["id"])["bot_connected"] is True
 
-    # Повторное использование ссылки подключения невозможно
+    # Повторный Start тем же человеком — идемпотентное «Бот подключён»
     async with SessionLocal() as db:
         reply = await handle_bot_start(db, payload, ADMIN_TG_ID, ADMIN_TG_ID)
-    assert "больше не действует" in reply
+    assert "Бот подключён" in reply
 
 
 def test_token_masking_helpers():

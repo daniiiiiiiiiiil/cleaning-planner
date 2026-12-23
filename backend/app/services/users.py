@@ -19,9 +19,10 @@ from app.core.constants import (
     ROLE_CLEANING,
     ROLE_LABELS,
     SPECIAL_ROLES,
+    STAFF_INVITE_PREFIX,
 )
 from app.core.errors import ApiError
-from app.core.security import hash_token, invite_link, new_token
+from app.core.security import hash_token, new_token, telegram_bot_link
 from app.core.timeutils import now_utc
 from app.core.validation import name_key, require_length
 from app.models import Notification, StaffInvitation, User, UserRole
@@ -118,6 +119,8 @@ async def create_staff_invitation(
         from app.services.executors import create_executor_invitation
 
         return await create_executor_invitation(db, actor.id, now=now)
+    if not settings.telegram_bot_username.strip():
+        raise ApiError(503, "Telegram-бот не настроен.")
     raw = new_token()
     invitation = StaffInvitation(
         token_hash=hash_token(raw),
@@ -129,7 +132,7 @@ async def create_staff_invitation(
     db.add(invitation)
     await db.commit()
     return {
-        "url": invite_link(raw),
+        "url": telegram_bot_link(STAFF_INVITE_PREFIX + raw),
         "invite_type": invite_type,
         "role_code": invitation.role_code,
         "expires_at": invitation.expires_at.isoformat(),

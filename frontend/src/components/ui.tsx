@@ -39,18 +39,19 @@ interface PageShellProps {
   backFallback?: string
   right?: ReactNode
   children: ReactNode
+  embedded?: boolean
 }
 
-export function PageShell({ title, subtitle, backFallback = '/', right, children }: PageShellProps) {
+export function PageShell({ title, subtitle, right, children, embedded = false }: PageShellProps) {
+  if (embedded) return <div className="space-y-4">{children}</div>
   return (
-    <div className="container-app pt-3">
+    <div className="container-app pt-6 sm:pt-8">
       <div className="mb-5 flex items-start justify-between gap-3">
         <div>
-          <BackButton fallback={backFallback} />
-          <h1 className="mt-1.5 text-[26px] font-extrabold leading-tight tracking-tight text-slate-900">{title}</h1>
+          <h1 className="text-[28px] font-semibold leading-[1.15] tracking-[-0.04em] text-ink sm:text-[36px]">{title}</h1>
           {subtitle && <p className="mt-1.5 text-sm leading-relaxed text-slate-500">{subtitle}</p>}
         </div>
-        {right && <div className="mt-7 shrink-0">{right}</div>}
+        {right && <div className="mt-1 shrink-0">{right}</div>}
       </div>
       {children}
     </div>
@@ -63,9 +64,10 @@ interface DialogProps {
   onClose: () => void
   children: ReactNode
   footer?: ReactNode
+  size?: 'md' | 'lg'
 }
 
-export function Dialog({ open, title, onClose, children, footer }: DialogProps) {
+export function Dialog({ open, title, onClose, children, footer, size = 'md' }: DialogProps) {
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent) => {
@@ -86,9 +88,12 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-[28px] bg-white p-5 shadow-2xl sm:rounded-[28px]"
+        className={
+          'max-h-[92vh] w-full overflow-y-auto rounded-t-2xl border border-[#e5e7eb] bg-white p-5 shadow-2xl sm:rounded-2xl ' +
+          (size === 'lg' ? 'sm:max-w-3xl' : 'sm:max-w-md')
+        }
       >
-        <h2 className="text-xl font-bold tracking-tight text-slate-900">{title}</h2>
+        <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-ink">{title}</h2>
         <div className="mt-3">{children}</div>
         {footer && <div className="mt-5 flex gap-2">{footer}</div>}
       </div>

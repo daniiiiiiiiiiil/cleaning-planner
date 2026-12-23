@@ -20,7 +20,6 @@ export function ProfilePage() {
   const [fullName, setFullName] = useState('')
   const [nameError, setNameError] = useState<string | null>(null)
   const [savingName, setSavingName] = useState(false)
-  const [connecting, setConnecting] = useState(false)
   const [loggingOut, setLoggingOut] = useState(false)
 
   if (!me) {
@@ -30,8 +29,6 @@ export function ProfilePage() {
       </PageShell>
     )
   }
-
-  const showPeople = me.has_any_special === true || me.roles.length > 0 || me.is_system_admin
 
   function openNameDialog() {
     if (!me) return
@@ -67,19 +64,6 @@ export function ProfilePage() {
       }
     } finally {
       setSavingName(false)
-    }
-  }
-
-  async function connectBot() {
-    if (connecting) return
-    setConnecting(true)
-    try {
-      const result = await api<{ url: string }>('/auth/connect-bot', { method: 'POST' })
-      window.open(result.url, '_blank')
-    } catch (error) {
-      handleError(error)
-    } finally {
-      setConnecting(false)
     }
   }
 
@@ -133,9 +117,14 @@ export function ProfilePage() {
               Бот подключён — напоминания приходят в Telegram
             </div>
           ) : (
-            <button type="button" className="btn-primary w-full" onClick={() => void connectBot()} disabled={connecting}>
-              {connecting ? 'Готовим ссылку…' : 'Подключить бота'}
-            </button>
+            <a
+              className="btn-primary w-full"
+              href="/api/auth/connect-bot"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Подключить бота
+            </a>
           )}
         </div>
         {!me.bot_connected && (
@@ -147,15 +136,6 @@ export function ProfilePage() {
       </section>
 
       <div className="mt-4 grid gap-2">
-        {showPeople && (
-          <Link to="/people" className="btn-secondary w-full justify-between">
-            <span className="flex items-center gap-2">
-              <ShieldIcon className="h-4 w-4" />
-              Люди
-            </span>
-            <span aria-hidden="true">›</span>
-          </Link>
-        )}
         {me.is_system_admin && (
           <Link to="/system" className="btn-secondary w-full justify-between">
             <span>Состояние системы</span>

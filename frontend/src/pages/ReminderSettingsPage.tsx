@@ -7,11 +7,17 @@ import { useMutationError } from '../lib/useMutationError'
 import { useToast } from '../components/Toast'
 import { ErrorCard, FieldError, PageShell, Spinner } from '../components/ui'
 
-export function ReminderSettingsPage() {
+export function ReminderSettingsPanel({
+  templateId,
+  embedded = false,
+}: {
+  templateId?: number
+  embedded?: boolean
+} = {}) {
   const queryClient = useQueryClient()
   const toast = useToast()
   const handleError = useMutationError()
-  const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(null)
+  const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(templateId ?? null)
   const [text, setText] = useState('')
   const [time, setTime] = useState('16:00')
   const [recipientsAll, setRecipientsAll] = useState(true)
@@ -29,10 +35,13 @@ export function ReminderSettingsPage() {
   })
   const templates = templatesQuery.data?.items ?? []
   useEffect(() => {
-    if (selectedTemplateId === null && templates.length > 0) {
+    if (templateId !== undefined) setSelectedTemplateId(templateId)
+  }, [templateId])
+  useEffect(() => {
+    if (templateId === undefined && selectedTemplateId === null && templates.length > 0) {
       setSelectedTemplateId(templates[0].id)
     }
-  }, [templates, selectedTemplateId])
+  }, [templates, selectedTemplateId, templateId])
 
   const usersQuery = useQuery<UsersResponse>({
     queryKey: ['users'],
@@ -131,50 +140,53 @@ export function ReminderSettingsPage() {
     settingsQuery.isLoading ||
     !settings
   ) {
-    return (
+    return embedded ? (
+      <Spinner />
+    ) : (
       <PageShell title="Настройки напоминания" backFallback="/schedule">
         <Spinner />
       </PageShell>
     )
   }
   if (templatesQuery.isError || settingsQuery.isError) {
-    return (
+    const errorCard = (
+      <ErrorCard
+        text={
+          settingsQuery.error instanceof ApiError
+            ? settingsQuery.error.message
+            : 'Не удалось загрузить настройки напоминания.'
+        }
+      />
+    )
+    return embedded ? errorCard : (
       <PageShell title="Настройки напоминания" backFallback="/schedule">
-        <ErrorCard
-          text={
-            settingsQuery.error instanceof ApiError
-              ? settingsQuery.error.message
-              : 'Не удалось загрузить настройки напоминания.'
-          }
-        />
+        {errorCard}
       </PageShell>
     )
   }
 
-  return (
-    <PageShell
-      title="Настройки напоминания"
-      backFallback="/schedule"
-      subtitle="Для каждого шаблона уборки свои текст, время отправки и получатели. За день до уборки сотрудники получают напоминание, а исполнитель — задание с персональной ссылкой."
-    >
-      <section className="card mb-4 p-4">
-        <label className="label" htmlFor="reminder-template">
-          Шаблон уборки
-        </label>
-        <select
-          id="reminder-template"
-          className="input"
-          value={String(selectedTemplateId)}
-          disabled={saving}
-          onChange={(event) => setSelectedTemplateId(Number(event.target.value))}
-        >
-          {templates.map((template) => (
-            <option key={template.id} value={String(template.id)}>
-              {template.name}
-            </option>
-          ))}
-        </select>
-      </section>
+  const content = (
+    <>
+      {templateId === undefined && (
+        <section className="card mb-4 p-4">
+          <label className="label" htmlFor="reminder-template">
+            Шаблон уборки
+          </label>
+          <select
+            id="reminder-template"
+            className="input"
+            value={String(selectedTemplateId)}
+            disabled={saving}
+            onChange={(event) => setSelectedTemplateId(Number(event.target.value))}
+          >
+            {templates.map((template) => (
+              <option key={template.id} value={String(template.id)}>
+                {template.name}
+              </option>
+            ))}
+          </select>
+        </section>
+      )}
 
       <form className="card p-5" onSubmit={submit} noValidate>
         <label className="label" htmlFor="reminder-text">
@@ -271,6 +283,21 @@ export function ReminderSettingsPage() {
         Если текст не задавался, используется текст по умолчанию: «
         {settings.default_text ?? 'Уберите посуду со столов и личные вещи с пола'}».
       </div>
+    </>
+  )
+
+  if (embedded) return content
+  return (
+    <PageShell
+      title="Настройки напоминания"
+      backFallback="/schedule"
+      subtitle="Для каждого шаблона уборки свои текст, время отправки и получатели. За день до уборки сотрудники получают напоминание, а исполнитель — задание с персональной ссылкой."
+    >
+      {content}
     </PageShell>
   )
+}
+
+export function ReminderSettingsPage() {
+  return <ReminderSettingsPanel />
 }

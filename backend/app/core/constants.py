@@ -2,9 +2,8 @@ from __future__ import annotations
 
 # Особые роли (одна на систему; в этом продукте реализована уборка).
 ROLE_CLEANING = "cleaning_responsible"
-ROLE_PROCUREMENT = "procurement_responsible"
 ROLE_ACCOUNTING = "accounting_admin"
-SPECIAL_ROLES: tuple[str, ...] = (ROLE_PROCUREMENT, ROLE_CLEANING, ROLE_ACCOUNTING)
+SPECIAL_ROLES: tuple[str, ...] = (ROLE_CLEANING, ROLE_ACCOUNTING)
 INVITE_TYPE_EMPLOYEE = "employee"
 INVITE_TYPE_CLEANING_RESPONSIBLE = "cleaning_responsible"
 INVITE_TYPE_EXECUTOR = "executor"
@@ -14,7 +13,6 @@ INVITE_TYPES: tuple[str, ...] = (
     INVITE_TYPE_EXECUTOR,
 )
 ROLE_LABELS: dict[str, str] = {
-    ROLE_PROCUREMENT: "Ответственный за закупки",
     ROLE_CLEANING: "Ответственный за уборку",
     ROLE_ACCOUNTING: "Администратор учёта",
 }
@@ -79,6 +77,7 @@ KIND_EXECUTOR_REPLACED = "executor_replaced"
 KIND_EXECUTOR_REISSUE = "executor_reissue"
 
 EXECUTOR_INVITE_PREFIX = "exec_"
+STAFF_INVITE_PREFIX = "invite_"
 BOT_CONNECT_PREFIX = "connect_"
 
 # В outbox хранится только плейсхолдер. Сырой токен генерируется в момент отправки

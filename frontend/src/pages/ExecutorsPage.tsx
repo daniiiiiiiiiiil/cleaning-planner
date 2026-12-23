@@ -123,7 +123,7 @@ export function ExecutorsPage() {
       right={
         <button type="button" className="btn-primary btn-sm" disabled={invitePending} onClick={() => void createInvite()}>
           <PlusIcon className="h-4 w-4" />
-          {invitePending ? 'Готовим…' : 'Добавить'}
+          {invitePending ? 'Готовим…' : 'Добавить исполнителя'}
         </button>
       }
     >
@@ -147,7 +147,10 @@ export function ExecutorsPage() {
             const reissueBusy = reissuePendingId === executor.id
             return (
               <article key={executor.id} className="card p-4">
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#f5f5f5] text-sm font-semibold text-ink">
+                    {executor.name.slice(0, 1).toUpperCase()}
+                  </span>
                   <div className="min-w-0">
                     <p className="break-words text-[17px] font-bold text-slate-900">{executor.name}</p>
                     {executor.is_revoked ? (
@@ -158,16 +161,15 @@ export function ExecutorsPage() {
                   </div>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {executor.is_revoked ? (
-                    <button
-                      type="button"
-                      className="btn-secondary btn-sm"
-                      disabled={reissuePendingId !== null}
-                      onClick={() => setReissueTarget(executor)}
-                    >
-                      {reissueBusy ? 'Готовим ссылки…' : 'Выдать новую ссылку'}
-                    </button>
-                  ) : (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    disabled={reissuePendingId !== null}
+                    onClick={() => setReissueTarget(executor)}
+                  >
+                    {reissueBusy ? 'Готовим ссылки…' : 'Выдать новую ссылку'}
+                  </button>
+                  {!executor.is_revoked && (
                     <button
                       type="button"
                       className="btn-ghost btn-sm text-rose-600"

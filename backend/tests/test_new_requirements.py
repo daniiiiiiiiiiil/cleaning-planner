@@ -6,8 +6,8 @@ from sqlalchemy import select
 
 from app.core.constants import (
     MSG_DUPLICATE_CLEANING,
+    ROLE_ACCOUNTING,
     ROLE_CLEANING,
-    ROLE_PROCUREMENT,
     STATUS_PLANNED,
 )
 from app.core.timeutils import now_utc
@@ -69,24 +69,25 @@ async def _notes_for(cleaning_id: int, kind: str) -> list[Notification]:
 
 async def test_invitation_types_assign_role_and_enforce_permissions(client):
     await login_admin(client)
-    async with new_client() as procurement:
-        proc_user = await register_staff(procurement, 7001, "Закупщик", inviter=client)
+    async with new_client() as accounting:
+        accountant = await register_staff(accounting, 7001, "Бухгалтер", inviter=client)
         rows = {u["id"]: u for u in (await client.get("/api/users")).json()["users"]}
         r = await client.post(
-            f"/api/system/roles/{ROLE_PROCUREMENT}/first-holder",
-            json={"user_id": proc_user["id"], "version": rows[proc_user["id"]]["version"]},
+            f"/api/system/roles/{ROLE_ACCOUNTING}/first-holder",
+            json={"user_id": accountant["id"], "version": rows[accountant["id"]]["version"]},
         )
         assert r.status_code == 200, r.text
-        info = await me(procurement)
-        assert ROLE_PROCUREMENT in info["roles"] and ROLE_CLEANING not in info["roles"]
+        info = await me(accounting)
+        assert ROLE_ACCOUNTING in info["roles"] and ROLE_CLEANING not in info["roles"]
 
         # Любая особая роль может пригласить обычного сотрудника.
-        r = await procurement.post("/api/users/invitations", json={"invite_type": "employee"})
+        r = await accounting.post("/api/users/invitations", json={"invite_type": "employee"})
         assert r.status_code == 200, r.text
-        assert "/invite/" in r.json()["url"] and r.json()["ttl_days"] == 7
+        assert r.json()["url"].startswith("https://t.me/office_test_bot?start=invite_")
+        assert r.json()["ttl_days"] == 7
         # Но не ответственного за уборку и не исполнителя.
         for kind in ("cleaning_responsible", "executor"):
-            r = await procurement.post("/api/users/invitations", json={"invite_type": kind})
+            r = await accounting.post("/api/users/invitations", json={"invite_type": kind})
             assert r.status_code == 403, (kind, r.text)
 
     # Ответственный за уборку может создать ссылку с автоматическим назначением роли.
@@ -97,8 +98,9 @@ async def test_invitation_types_assign_role_and_enforce_permissions(client):
     responsible_invite = r.json()
     assert responsible_invite["invite_type"] == "cleaning_responsible"
     assert responsible_invite["role_code"] == ROLE_CLEANING
-    assert responsible_invite["ttl_days"] == 7 and "/invite/" in responsible_invite["url"]
-    token = responsible_invite["url"].rsplit("/", 1)[-1]
+    assert responsible_invite["ttl_days"] == 7
+    assert responsible_invite["url"].startswith("https://t.me/office_test_bot?start=invite_")
+    token = responsible_invite["url"].split("start=", 1)[1]
     async with new_client() as responsible:
         registered = await register_staff(
             responsible, 7002, "Новый Ответственный", invite=token
@@ -110,7 +112,7 @@ async def test_invitation_types_assign_role_and_enforce_permissions(client):
     # Обычная ссылка роль не выдаёт.
     r = await client.post("/api/users/invitations", json={"invite_type": "employee"})
     employee_invite = r.json()
-    token = employee_invite["url"].rsplit("/", 1)[-1]
+    token = employee_invite["url"].split("start=", 1)[1]
     async with new_client() as employee:
         new_employee = await register_staff(employee, 7003, "Обычный Сотрудник", invite=token)
         assert (await me(employee))["roles"] == []

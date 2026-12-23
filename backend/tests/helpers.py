@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import time
 import uuid
+from urllib.parse import parse_qs, urlparse
 
 from app.config import settings
 
@@ -50,10 +51,19 @@ async def login_admin(client) -> dict:
     return data["user"]
 
 
-async def invite_token(client) -> str:
+async def invite_payload(client) -> str:
     response = await client.post("/api/users/invitations")
     assert response.status_code == 200, response.text
-    return response.json()["url"].rsplit("/", 1)[-1]
+    url = response.json()["url"]
+    assert url.startswith("https://t.me/"), url
+    payload = parse_qs(urlparse(url).query).get("start", [""])[0]
+    assert payload.startswith("invite_"), payload
+    return payload
+
+
+async def invite_token(client) -> str:
+    """Совместимое имя для тестов: возвращает payload из bot deep-link."""
+    return await invite_payload(client)
 
 
 async def register_staff(
@@ -64,26 +74,30 @@ async def register_staff(
     username: str | None = None,
     inviter=None,
 ) -> dict:
-    """Регистрация нового сотрудника по приглашению. Возвращает пользователя.
+    """Регистрация нового сотрудника через Telegram-бота. Возвращает пользователя.
 
     inviter — уже авторизованный клиент обладателя особой роли, который создаёт приглашение.
     """
-    token = invite
-    if token is None:
-        token = await invite_token(inviter or client)
-    response = await client.post(
-        "/api/auth/telegram",
-        json={"widget": make_widget(telegram_id, username=username), "invite_token": token},
-    )
-    assert response.status_code == 200, response.text
-    data = response.json()
-    assert data["status"] == "registration_required", data
-    reg = await client.post(
-        "/api/auth/register",
-        json={"registration_token": data["registration_token"], "full_name": full_name},
-    )
-    assert reg.status_code == 200, reg.text
-    return reg.json()["user"]
+    from app.db import SessionLocal
+    from app.services.bot_actions import handle_bot_start, handle_bot_text
+
+    payload = invite
+    if payload is None:
+        payload = await invite_payload(inviter or client)
+    if not payload.startswith("invite_"):
+        payload = "invite_" + payload
+    async with SessionLocal() as db:
+        reply = await handle_bot_start(
+            db, payload, telegram_id, telegram_id, username
+        )
+    assert "Введите имя" in reply, reply
+    async with SessionLocal() as db:
+        reply = await handle_bot_text(db, telegram_id, full_name)
+    assert reply and "зарегистрированы" in reply, reply
+    # После регистрации в боте человек входит на сайт уже как существующий.
+    data = await login_existing(client, telegram_id, username)
+    assert data["status"] == "authenticated", data
+    return data["user"]
 
 
 async def me(client) -> dict:

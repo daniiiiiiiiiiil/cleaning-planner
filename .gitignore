@@ -13,7 +13,7 @@ backend/logs_test/
 __pycache__/
 .pytest_cache/
 *.egg-info/
-
+.idea
 # Логи и бэкапы
 logs/**/*.log*
 backups/*.dump

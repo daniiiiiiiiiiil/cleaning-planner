@@ -168,10 +168,10 @@ async def test_dashboard_keeps_completed_today_and_lists_multiple_cleanings(clie
     assert dash["today_cleaning"]["id"] == first["id"]
     assert dash["nearest"]["id"] == first["id"]
     assert any(item["id"] == future_cleaning["id"] for item in dash["upcoming"])
-    # Карточка главной всегда даёт кнопку открытия чек-листа, независимо от статуса.
-    main_tsx = (_repo_root() / "frontend" / "src" / "pages" / "MainPage.tsx").read_text(encoding="utf-8")
-    assert "Открыть чек-лист" in main_tsx
-    assert "status === 'completed'" not in main_tsx.split("Открыть чек-лист", 1)[0][-700:]
+    # Карточка дня в календаре всегда даёт кнопку открытия чек-листа, независимо от статуса.
+    calendar_tsx = (_repo_root() / "frontend" / "src" / "pages" / "CalendarPage.tsx").read_text(encoding="utf-8")
+    assert "Открыть чек-лист" in calendar_tsx
+    assert "status === 'completed'" not in calendar_tsx
 
 
 async def test_role_cannot_be_given_to_disabled_and_active_holder_always_remains(client):
@@ -274,5 +274,7 @@ def test_frontend_updates_report_and_keeps_checklist_on_network_error():
     assert "if (detailQuery.isError || !detailQuery.data)" not in pages
     assert "OfflineNotice" in pages
     assert "Нет связи, изменение не сохранено" in pages
-    assert "if (!dayQuery.data)" in pages
+    # В новой оболочке день берётся из ответа календаря; отдельный dayQuery удалён.
+    calendar = (root / "pages" / "CalendarPage.tsx").read_text(encoding="utf-8")
+    assert "byDate.get(selectedDate)" in calendar
     assert "if (!linkQuery.data)" in pages
