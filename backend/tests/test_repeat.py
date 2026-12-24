@@ -2,255 +2,212 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from app.core.constants import STATUS_CANCELLED, STATUS_PLANNED
+from app.core.constants import MSG_EMPTY_TEMPLATE, STATUS_CANCELLED
 from app.core.timeutils import weekdays_phrase
 from app.db import SessionLocal
-from app.models import Cleaning, CleaningRepeat, Notification
-from tests.conftest import future, today
+from app.models import Cleaning, CleaningRepeat, Notification, RepeatSkipDate, ScheduleSettings
+from app.services.schedule import topup_repeat
+from tests.conftest import at_local, future
 from tests.helpers import create_executor_via_bot, login_admin, make_template
 
 
-async def _notes(kind: str | None = None) -> list[Notification]:
-    async with SessionLocal() as db:
-        stmt = select(Notification).order_by(Notification.id)
-        if kind:
-            stmt = stmt.where(Notification.kind == kind)
-        return list((await db.execute(stmt)).scalars().all())
+async def _repeat_dates(client) -> list[str]:
+    overview = (await client.get("/api/schedule")).json()
+    return [c["date"] for c in overview["cleanings"] if c["repeat_managed"]]
 
 
-async def test_repeats_are_independent_and_stop_only_deactivates_series(client):
+def _expected_days(weekday: int, *, start: int = 1, end: int = 56) -> list[str]:
+    return [
+        future(offset).isoformat()
+        for offset in range(start, end + 1)
+        if future(offset).weekday() == weekday
+    ]
+
+
+async def test_one_global_repeat_horizon_change_stop_and_topup(client):
     await login_admin(client)
-    main = await make_template(client, {"Кухня": ["Протереть стол"]})
-    r = await client.post(
-        "/api/templates",
-        json={"name": "Генеральная уборка"},
-    )
-    assert r.status_code == 200, r.text
-    second = r.json()
-    second = (
-        await client.post(
-            "/api/template/zones",
-            json={"name": "Зал", "version": second["version"], "template_id": second["id"]},
-        )
-    ).json()
-    zone_id = next(z["id"] for z in second["zones"] if z["name"] == "Зал")
-    second = (
-        await client.post(
-            f"/api/template/zones/{zone_id}/items",
-            json={"name": "Пропылесосить", "version": second["version"]},
-        )
-    ).json()
+    await make_template(client, {"Кухня": ["Протереть стол"]})
     anna = await create_executor_via_bot(client, "Анна", 940001)
     boris = await create_executor_via_bot(client, "Борис", 940002)
-    w1 = future(1).weekday()
-    w2 = future(2).weekday()
-    assert w1 != w2
+    weekday = future(1).weekday()
+    other_day = future(2).weekday()
+    assert weekday != other_day
 
     r = await client.post(
         "/api/repeats",
-        json={
-            "executor_id": anna["id"],
-            "template_id": main["id"],
-            "start_time": "09:00",
-            "place": "Кухня",
-            "weekdays": [w1],
-            "count": 3,
-        },
+        json={"executor_id": anna["id"], "weekdays": [weekday], "count": 3},
+    )
+    assert r.status_code in (404, 405)
+
+    settings = (await client.get("/api/schedule")).json()
+    version = settings["repeat"]["version"]
+    r = await client.patch(
+        "/api/schedule/repeat",
+        json={"weekdays": [weekday], "default_executor_id": anna["id"], "version": version},
     )
     assert r.status_code == 200, r.text
-    first = r.json()
-    assert first["created"] == 3
-    assert first["repeat"]["is_active"] is True
-    assert first["repeat"]["template_id"] == main["id"]
-    assert first["repeat"]["template_name"] == "Основной"
-    assert first["repeat"]["start_time"] == "09:00" and first["repeat"]["place"] == "Кухня"
-    assert first["repeat"]["total_count"] == 3 and first["repeat"]["created_count"] == 3
-    assert [c["date"] for c in first["cleanings"]] == [
-        future(1 + 7 * k).isoformat() for k in range(3)
-    ]
-    assert all(c["executor"]["id"] == anna["id"] for c in first["cleanings"])
-    assert all(c["place"] == "Кухня" and c["start_time"] == "09:00" for c in first["cleanings"])
-    assert all(c["template_name"] == "Основной" for c in first["cleanings"])
+    overview = r.json()
+    assert overview["repeat"]["active"] is True
+    assert overview["repeat"]["weekdays"] == [weekday]
+    assert overview["repeat"]["default_executor"]["id"] == anna["id"]
+    assert overview["repeat"]["horizon_days"] == 56
+    expected = _expected_days(weekday)
+    assert [c["date"] for c in overview["cleanings"]] == expected
+    assert all(c["repeat_managed"] and c["origin"] == "repeat" for c in overview["cleanings"])
+    assert all(c["executor"]["id"] == anna["id"] for c in overview["cleanings"])
+    assert _expected_days(weekday, end=56)[-1] == future(50).isoformat()
 
-    # Второй повтор с теми же днями, но другими временем/местом/исполнителем/шаблоном
-    # не влияет на первый и создаётся на те же даты.
-    r = await client.post(
-        "/api/repeats",
-        json={
-            "executor_id": boris["id"],
-            "template_id": second["id"],
-            "start_time": "10:30",
-            "place": "Зал",
-            "weekdays": [w1, w2],
-            "count": 4,
-        },
+    # Повторный тот же набор дней не создаёт дублей и не меняет количество.
+    version = overview["repeat"]["version"]
+    r = await client.patch(
+        "/api/schedule/repeat",
+        json={"weekdays": [weekday], "default_executor_id": anna["id"], "version": version},
     )
     assert r.status_code == 200, r.text
-    other = r.json()
-    assert other["created"] == 4
-    dates = sorted(c["date"] for c in other["cleanings"])
-    expected: list[str] = []
-    cursor = future(1)
-    while len(expected) < 4:
-        if cursor.weekday() in (w1, w2):
-            expected.append(cursor.isoformat())
-        cursor += timedelta(days=1)
-    assert dates == sorted(expected)
-    assert all(c["template_name"] == "Генеральная уборка" for c in other["cleanings"])
-    assert all(c["place"] == "Зал" and c["start_time"] == "10:30" for c in other["cleanings"])
+    overview = r.json()
+    assert [c["date"] for c in overview["cleanings"]] == expected
+    assert len({c["date"] for c in overview["cleanings"]}) == len(expected)
 
-    overview = (await client.get("/api/schedule")).json()
-    assert len(overview["repeats"]) == 2
-    assert len(overview["cleanings"]) == 7
-    # На одну дату может быть несколько уборок; первая серия не изменилась.
-    by_id = {c["id"]: c for c in overview["cleanings"]}
-    for cleaning in first["cleanings"]:
-        assert by_id[cleaning["id"]]["executor"]["id"] == anna["id"]
-
-    # Повтор с тем же временем/местом/исполнителем не создаёт точных копий:
-    # занятые даты пропускаются, а нужное количество уборок добирается следующими датами.
-    r = await client.post(
-        "/api/repeats",
-        json={
-            "executor_id": anna["id"],
-            "template_id": main["id"],
-            "start_time": "09:00",
-            "place": "Кухня",
-            "weekdays": [w1],
-            "count": 2,
-        },
-    )
-    assert r.status_code == 200, r.text
-    overlapping = r.json()
-    assert overlapping["created"] == 2
-    assert [c["date"] for c in overlapping["cleanings"]] == [
-        future(1 + 7 * 3).isoformat(),
-        future(1 + 7 * 4).isoformat(),
-    ]
+    # В 00:05 следующего дня добавляется ровно дата, ставшая 56-й, и не дубль.
+    # topup сам открывает переданную сессию; создаём её явно.
     async with SessionLocal() as db:
-        all_rows = (await db.execute(select(Cleaning))).scalars().all()
-        # Ни одной активной точной копии (executor, date, time, place).
-        slots = [
-            (c.executor_id, c.date, c.start_time, c.place)
-            for c in all_rows
-            if c.status != STATUS_CANCELLED
-        ]
-        assert len(slots) == len(set(slots))
+        created = await topup_repeat(db, now=at_local(future(1), 0, 5))
+    assert created == 1
+    assert (await _repeat_dates(client))[-1] == future(57).isoformat()
+    async with SessionLocal() as db:
+        again = await topup_repeat(db, now=at_local(future(1), 0, 5))
+    assert again == 0
+    assert (await _repeat_dates(client)).count(future(57).isoformat()) == 1
 
-    # Остановка первой серии не удаляет и не отменяет уже созданные уборки.
+    # Смена набора дней удаляет только будущие repeat-managed уборки старого дня
+    # и создаёт новые даты; уже сегодняшние/разовые не трогает.
+    one_day = future(31)
+    one = await client.post(
+        "/api/schedule/one-off",
+        json={"date": one_day.isoformat(), "executor_id": boris["id"]},
+    )
+    assert one.status_code == 200, one.text
+    one = one.json()
     overview = (await client.get("/api/schedule")).json()
-    first_repeat = next(rep for rep in overview["repeats"] if rep["id"] == first["repeat"]["id"])
+    version = overview["repeat"]["version"]
+    r = await client.patch(
+        "/api/schedule/repeat",
+        json={"weekdays": [other_day], "default_executor_id": boris["id"], "version": version},
+    )
+    assert r.status_code == 200, r.text
+    overview = r.json()
+    assert overview["repeat"]["weekdays"] == [other_day]
+    by_date = {c["date"]: c for c in overview["cleanings"]}
+    assert set(by_date) == {one["date"], *_expected_days(other_day)}
+    assert by_date[one["date"]]["id"] == one["id"]
+    assert by_date[one["date"]]["executor"]["id"] == boris["id"]
+    async with SessionLocal() as db:
+        # Старые repeat-managed даты скрыты как отменённые, но не удалены.
+        cancelled = (
+            await db.execute(
+                select(func.count())
+                .select_from(Cleaning)
+                .where(Cleaning.date == future(8), Cleaning.status == STATUS_CANCELLED)
+            )
+        ).scalar_one()
+    assert cancelled >= 1
+    assert any(c["repeat_managed"] for c in overview["cleanings"] if c["date"] == future(2).isoformat())
+
+    # Остановка снимает будущие запланированные повторяющиеся, но не разовую.
     r = await client.post(
-        f"/api/repeats/{first_repeat['id']}/stop",
-        json={"version": first_repeat["version"]},
+        "/api/schedule/repeat/stop",
+        json={"version": overview["repeat"]["version"]},
     )
     assert r.status_code == 200, r.text
     stopped = r.json()
-    assert stopped["is_active"] is False
-    overview = (await client.get("/api/schedule")).json()
-    ids_after = {c["id"] for c in overview["cleanings"]}
-    assert {c["id"] for c in first["cleanings"]} <= ids_after
-    assert all(by_id[c["id"]]["status"] == STATUS_PLANNED for c in first["cleanings"])
-    # Вторая серия остаётся активной и её уборки не тронуты.
-    second_repeat = next(rep for rep in overview["repeats"] if rep["id"] == other["repeat"]["id"])
-    assert second_repeat["is_active"] is True
-    assert {c["id"] for c in other["cleanings"]} <= ids_after
-    # Остановка не создаёт уведомлений об отмене.
+    assert stopped["repeat"]["active"] is False
+    assert [c["id"] for c in stopped["cleanings"]] == [one["id"]]
     async with SessionLocal() as db:
-        assert await db.get(CleaningRepeat, first_repeat["id"]) is not None
+        still = await db.get(Cleaning, one["id"])
+        assert still.status == "planned"
+        future_repeat = (
+            await db.execute(
+                select(Cleaning).where(
+                    Cleaning.origin == "repeat",
+                    Cleaning.repeat_managed.is_(True),
+                    Cleaning.date > future(0),
+                    Cleaning.status != STATUS_CANCELLED,
+                )
+            )
+        ).scalars().all()
+        assert future_repeat == []
+        assert await db.get(CleaningRepeat, 1) is None
+        assert await db.scalar(select(func.count()).select_from(CleaningRepeat)) == 0
 
-    # Уже созданные уборки остановленной серии отменяются по одной.
-    target = first["cleanings"][0]
-    r = await client.post(
-        f"/api/cleanings/{target['id']}/cancel", json={"version": target["version"]}
-    )
-    assert r.status_code == 200, r.text
-    assert r.json()["status"] == STATUS_CANCELLED
+    # Отменённая repeat-managed уборка не возвращается повторным topup.
     async with SessionLocal() as db:
-        rows = (await db.execute(select(Cleaning).where(Cleaning.id == target["id"]))).scalar_one()
-        assert rows.status == STATUS_CANCELLED
-        remaining = [c for c in first["cleanings"] if c["id"] != target["id"]]
-        for item in remaining:
-            assert (await db.get(Cleaning, item["id"])).status == STATUS_PLANNED
+        assert not (
+            await db.execute(select(RepeatSkipDate).where(RepeatSkipDate.date == future(2)))
+        ).scalars().all()
 
 
-async def test_repeat_validation_count_and_exact_copy_skip(client):
+async def test_repeat_validation_busy_date_and_weekday_notice(client):
     await login_admin(client)
-    template = await make_template(client, {"Кухня": ["Протереть стол"]})
+    await make_template(client, {"Кухня": ["Протереть стол"]})
     anna = await create_executor_via_bot(client, "Анна", 950001)
-    w1 = future(1).weekday()
+    weekday = future(1).weekday()
 
-    for bad_count in (0, 101):
-        r = await client.post(
-            "/api/repeats",
-            json={
-                "executor_id": anna["id"],
-                "template_id": template["id"],
-                "start_time": "09:00",
-                "place": "Офис",
-                "weekdays": [w1],
-                "count": bad_count,
-            },
-        )
-        assert r.status_code == 422
-    r = await client.post(
-        "/api/repeats",
-        json={
-            "executor_id": anna["id"],
-            "template_id": template["id"],
-            "start_time": "09:00",
-            "place": "Офис",
-            "weekdays": [],
-            "count": 1,
-        },
+    overview = (await client.get("/api/schedule")).json()
+    version = overview["repeat"]["version"]
+    for payload in (
+        {"weekdays": [], "default_executor_id": anna["id"], "version": version},
+        {"weekdays": [7], "default_executor_id": anna["id"], "version": version},
+    ):
+        r = await client.patch("/api/schedule/repeat", json=payload)
+        assert r.status_code == 422, r.text
+    r = await client.patch(
+        "/api/schedule/repeat",
+        json={"weekdays": [weekday], "default_executor_id": anna["id"], "version": 99999},
     )
-    assert r.status_code == 422
-    r = await client.post(
-        "/api/repeats",
-        json={
-            "executor_id": anna["id"],
-            "template_id": template["id"],
-            "start_time": "25:99",
-            "place": "Офис",
-            "weekdays": [w1],
-            "count": 1,
-        },
-    )
-    assert r.status_code == 422
+    assert r.status_code == 409
 
-    # Занимаем слот на завтра: повтор с тем же слотом обязан пропустить его.
+    # Без единого пункта шаблона повтор назначить нельзя.
+    async with SessionLocal() as db:
+        from sqlalchemy import delete
+        from app.models import TemplateItem
+
+        await db.execute(delete(TemplateItem))
+        await db.commit()
+    r = await client.patch(
+        "/api/schedule/repeat",
+        json={"weekdays": [weekday], "default_executor_id": anna["id"], "version": version},
+    )
+    assert r.status_code == 409 and r.json()["detail"] == MSG_EMPTY_TEMPLATE
+
+
+async def test_repeat_skips_occupied_date_and_does_not_duplicate(client):
+    await login_admin(client)
+    await make_template(client, {"Кухня": ["Протереть стол"]})
+    anna = await create_executor_via_bot(client, "Анна", 960001)
+    weekday = future(1).weekday()
     r = await client.post(
         "/api/schedule/one-off",
+        json={"date": future(1).isoformat(), "executor_id": anna["id"]},
+    )
+    assert r.status_code == 200, r.text
+    occupied = r.json()
+    r = await client.patch(
+        "/api/schedule/repeat",
         json={
-            "date": future(1).isoformat(),
-            "executor_id": anna["id"],
-            "template_id": template["id"],
-            "start_time": "09:00",
-            "place": "Офис",
+            "weekdays": [weekday],
+            "default_executor_id": anna["id"],
+            "version": (await client.get("/api/schedule")).json()["repeat"]["version"],
         },
     )
     assert r.status_code == 200, r.text
-    r = await client.post(
-        "/api/repeats",
-        json={
-            "executor_id": anna["id"],
-            "template_id": template["id"],
-            "start_time": "09:00",
-            "place": "Офис",
-            "weekdays": [w1],
-            "count": 2,
-        },
+    overview = r.json()
+    ids = [c["id"] for c in overview["cleanings"] if c["date"] == future(1).isoformat()]
+    assert ids == [occupied["id"]]
+    assert [c["date"] for c in overview["cleanings"] if c["repeat_managed"]] == _expected_days(
+        weekday, start=8
     )
-    assert r.status_code == 200, r.text
-    created = r.json()
-    assert created["created"] == 2
-    assert [c["date"] for c in created["cleanings"]] == [
-        future(1 + 7).isoformat(),
-        future(1 + 14).isoformat(),
-    ]
-
     async with SessionLocal() as db:
         notes = (
             await db.execute(
@@ -258,8 +215,4 @@ async def test_repeat_validation_count_and_exact_copy_skip(client):
             )
         ).scalars().all()
         assert notes
-        assert notes[-1].text.startswith(
-            f"Уборка офиса {weekdays_phrase([w1])}."
-        )
-        assert "Место: Офис" in notes[-1].text and "Время: 09:00" in notes[-1].text
-        assert "Что сделать:" in notes[-1].text and "Протереть стол" in notes[-1].text
+        assert notes[-1].text.startswith(f"Уборка офиса {weekdays_phrase([weekday])}.")

@@ -66,7 +66,6 @@ class StaffInviteIn(BaseModel):
 class OneOffIn(BaseModel):
     date: date
     executor_id: int | None = None
-    template_id: int | None = None
     start_time: time = time(9, 0)
     place: str = "Офис"
 
@@ -85,22 +84,16 @@ class ExecutorSetIn(BaseModel):
     version: int
 
 
-class RepeatCreateIn(BaseModel):
-    executor_id: int | None = None
-    template_id: int | None = None
-    start_time: time = time(9, 0)
-    place: str = "Офис"
+class RepeatIn(BaseModel):
     weekdays: list[int]
-    count: int = Field(ge=1, le=100)
+    default_executor_id: int | None = None
+    version: int
 
 
 class ReminderSettingsIn(BaseModel):
     text: str
     time: str
     version: int
-    template_id: int | None = None
-    recipients_all: bool = True
-    recipient_ids: list[int] = []
 
 
 class ItemUpdateIn(BaseModel):

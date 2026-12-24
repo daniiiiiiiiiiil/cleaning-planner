@@ -208,7 +208,7 @@ async def test_people_roles_disable_and_blocker_interface(client):
         roles = {role["code"]: role for role in data["roles"]}
         assert roles["cleaning_responsible"]["holders_count"] == 1
         assert roles["cleaning_responsible"]["can_toggle"] is True
-        assert "procurement_responsible" not in roles
+        assert roles["procurement_responsible"]["label"] == "Ответственный за закупки"
         assert roles["accounting_admin"]["has_holder"] is False
         assert roles["accounting_admin"]["can_assign_first"] is True
 

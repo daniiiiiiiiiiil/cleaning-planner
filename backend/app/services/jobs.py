@@ -16,7 +16,7 @@ from app.core.constants import (
     STATUS_PLANNED,
 )
 from app.core.timeutils import local_midnight_utc, now_utc, to_local
-from app.models import Cleaning, Executor, Notification, ReminderRecipient, ServiceHeartbeat, User
+from app.models import Cleaning, Executor, Notification, ServiceHeartbeat
 from app.services.access_links import issue_link
 from app.services.calendar_sync import CalendarGateway, sync_pending_calendar
 from app.services.cleanings import create_snapshot
@@ -25,8 +25,10 @@ from app.services.notifications import (
     MessageSender,
     active_staff_with_bot,
     dispatch_pending_notifications,
+    effective_reminder_text,
     enqueue,
     executor_task_text,
+    staff_notifications_enqueue,
     staff_reminder_text,
 )
 from app.services.schedule import get_reminder_settings, topup_repeat
@@ -119,41 +121,17 @@ async def send_due_staff_reminders(db: AsyncSession, *, now: datetime | None = N
     ).scalars().all()
     if not rows:
         return 0
+    base_text = await effective_reminder_text(db)
     for cleaning in rows:
-        reminder = await get_reminder_settings(db, cleaning.template_id)
-        base_text = reminder.text or DEFAULT_REMINDER_TEXT
         text = staff_reminder_text(cleaning.date, today, base_text)
-        if reminder.recipients_all:
-            recipients = await active_staff_with_bot(db)
-        else:
-            selected_ids = (
-                await db.execute(
-                    select(ReminderRecipient.user_id).where(
-                        ReminderRecipient.reminder_settings_id == reminder.id
-                    )
-                )
-            ).scalars().all()
-            recipients = (
-                await db.execute(
-                    select(User).where(
-                        User.id.in_(list(selected_ids)),
-                        User.is_enabled.is_(True),
-                        User.telegram_chat_id.is_not(None),
-                    )
-                )
-            ).scalars().all() if selected_ids else []
-        for user in recipients:
-            await enqueue(
-                db,
-                kind=KIND_STAFF_REMINDER,
-                text=text,
-                recipient_type="user",
-                chat_id=user.telegram_chat_id,
-                cleaning_id=cleaning.id,
-                user_id=user.id,
-                dedupe_key=f"staff_reminder:{cleaning.id}:{user.id}",
-                now=now,
-            )
+        await staff_notifications_enqueue(
+            db,
+            cleaning,
+            kind=KIND_STAFF_REMINDER,
+            text=text,
+            dedupe_prefix="staff_reminder",
+            now=now,
+        )
         cleaning.reminder_sent_at = now
     await db.commit()
     return len(rows)
@@ -185,7 +163,7 @@ async def send_due_executor_tasks(db: AsyncSession, *, now: datetime | None = No
             cleaning.executor_task_due_at = None
             continue
         await issue_link(db, cleaning.id, executor.id, now=now)
-        template = await template_service.get_template(db, cleaning.template_id)
+        template = await template_service.get_template(db)
         await enqueue(
             db,
             kind=KIND_EXECUTOR_TASK_LINK,

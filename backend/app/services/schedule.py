@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +20,7 @@ from app.core.constants import (
     KIND_STAFF_MOVE,
     KIND_STAFF_REMINDER,
     MSG_CONFLICT,
-    MSG_DUPLICATE_CLEANING,
+    MSG_DATE_BUSY,
     MSG_EMPTY_TEMPLATE,
     STATUS_CANCELLED,
     STATUS_COMPLETED,
@@ -34,11 +34,11 @@ from app.models import (
     Cleaning,
     CleaningItem,
     CleaningRepeat,
-    CleaningTemplate,
     Executor,
     Notification,
-    ReminderRecipient,
     ReminderSettings,
+    RepeatSkipDate,
+    ScheduleSettings,
     TemplateItem,
     TemplateZone,
     User,
@@ -50,6 +50,7 @@ from app.services.cleanings import (
     serialize_summaries,
     serialize_summary,
 )
+from app.services.template import has_any_item
 from app.services.notifications import (
     cancel_pending,
     distinct_reminder_recipients,
@@ -104,94 +105,66 @@ async def _validate_active_executor(db: AsyncSession, executor_id: int | None) -
     return executor
 
 
-async def _slot_occupied(
-    db: AsyncSession,
-    *,
-    day: date,
-    start_time: time,
-    place: str,
-    executor_id: int | None,
-    exclude_id: int | None = None,
-) -> bool:
+async def _date_occupied(db: AsyncSession, day: date, *, exclude_id: int | None = None) -> bool:
     stmt = select(func.count()).select_from(Cleaning).where(
-        Cleaning.date == day,
-        Cleaning.start_time == start_time,
-        Cleaning.place == place,
-        Cleaning.status != STATUS_CANCELLED,
+        Cleaning.date == day, Cleaning.status != STATUS_CANCELLED
     )
-    if executor_id is None:
-        stmt = stmt.where(Cleaning.executor_id.is_(None))
-    else:
-        stmt = stmt.where(Cleaning.executor_id == executor_id)
     if exclude_id is not None:
         stmt = stmt.where(Cleaning.id != exclude_id)
     return int((await db.execute(stmt)).scalar_one()) > 0
 
 
-async def _assert_slot_free(
-    db: AsyncSession,
-    *,
-    day: date,
-    start_time: time,
-    place: str,
-    executor_id: int | None,
-    exclude_id: int | None = None,
+async def _assert_date_free(
+    db: AsyncSession, day: date, *, exclude_id: int | None = None
 ) -> None:
-    if await _slot_occupied(
-        db,
-        day=day,
-        start_time=start_time,
-        place=place,
-        executor_id=executor_id,
-        exclude_id=exclude_id,
-    ):
-        raise ApiError(409, MSG_DUPLICATE_CLEANING)
+    if await _date_occupied(db, day, exclude_id=exclude_id):
+        raise ApiError(409, MSG_DATE_BUSY)
 
 
-async def get_reminder_settings(
-    db: AsyncSession, template_id: int | None = None, *, lock: bool = False
-) -> ReminderSettings:
-    if template_id is None:
-        template = await template_service.ensure_default_template(db)
-        template_id = template.id
-    else:
-        template = await db.get(CleaningTemplate, template_id)
-        if template is None:
-            raise ApiError(404, "Шаблон не найден.")
-    stmt = select(ReminderSettings).where(ReminderSettings.template_id == template.id)
+async def _date_skipped(db: AsyncSession, day: date) -> bool:
+    return await db.get(RepeatSkipDate, day) is not None
+
+
+async def _add_skip_date(db: AsyncSession, day: date) -> None:
+    if await db.get(RepeatSkipDate, day) is None:
+        db.add(RepeatSkipDate(date=day))
+
+
+async def get_schedule_settings(db: AsyncSession, *, lock: bool = False) -> ScheduleSettings:
+    stmt = select(ScheduleSettings).where(ScheduleSettings.id == 1)
     if lock:
         stmt = stmt.with_for_update()
     row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
-        row = ReminderSettings(
-            template_id=template.id,
-            text=None,
-            time_minute=16 * 60,
-            recipients_all=True,
-            version=1,
+        row = ScheduleSettings(
+            id=1, repeat_active=False, repeat_weekdays=[], default_executor_id=None, version=1
         )
         db.add(row)
         await db.flush()
     return row
 
 
-async def serialize_reminder_settings(db: AsyncSession, row: ReminderSettings) -> dict:
-    selected = (
-        await db.execute(
-            select(ReminderRecipient.user_id)
-            .where(ReminderRecipient.reminder_settings_id == row.id)
-            .order_by(ReminderRecipient.user_id)
-        )
-    ).scalars().all()
+async def get_reminder_settings(
+    db: AsyncSession, template_id: int | None = None, *, lock: bool = False
+) -> ReminderSettings:
+    stmt = select(ReminderSettings).order_by(ReminderSettings.id).limit(1)
+    if lock:
+        stmt = stmt.with_for_update()
+    row = (await db.execute(stmt)).scalar_one_or_none()
+    if row is None:
+        row = ReminderSettings(text=None, time_minute=16 * 60, version=1)
+        db.add(row)
+        await db.flush()
+    return row
+
+
+def serialize_reminder_settings(row: ReminderSettings) -> dict:
     return {
         "id": row.id,
-        "template_id": row.template_id,
         "text": row.text or DEFAULT_REMINDER_TEXT,
         "custom_text": row.text,
         "default_text": DEFAULT_REMINDER_TEXT,
         "time": format_hhmm(row.time_minute),
-        "recipients_all": row.recipients_all,
-        "recipient_ids": [] if row.recipients_all else list(selected),
         "version": row.version,
     }
 
@@ -219,42 +192,25 @@ async def update_reminder_settings(
     time_value: str,
     expected_version: int,
     template_id: int | None = None,
-    recipients_all: bool = True,
+    recipients_all: bool | None = None,
     recipient_ids: list[int] | None = None,
     now: datetime | None = None,
 ) -> dict:
     now = _now(now)
-    row = await get_reminder_settings(db, template_id, lock=True)
+    row = await get_reminder_settings(db, lock=True)
     if row.version != expected_version:
         raise ApiError(409, MSG_CONFLICT)
     cleaned = require_length(text, "Текст напоминания", 10, 500)
     minutes = parse_hhmm(time_value)
-    selected_ids = sorted({int(uid) for uid in (recipient_ids or [])})
-    if not recipients_all:
-        if not selected_ids:
-            raise ApiError(422, "Получатели: выберите хотя бы одного сотрудника")
-        found = (
-            await db.execute(select(func.count()).select_from(User).where(User.id.in_(selected_ids)))
-        ).scalar_one()
-        if int(found) != len(selected_ids):
-            raise ApiError(422, "Получатели: выберите сотрудников из списка")
     row.text = cleaned
     row.time_minute = minutes
-    row.recipients_all = bool(recipients_all)
     row.version += 1
     row.updated_at = now
-    await db.execute(
-        delete(ReminderRecipient).where(ReminderRecipient.reminder_settings_id == row.id)
-    )
-    if not recipients_all:
-        for user_id in selected_ids:
-            db.add(ReminderRecipient(reminder_settings_id=row.id, user_id=user_id))
     await db.flush()
     today = _local_today(now)
     unsent = (
         await db.execute(
             select(Cleaning).where(
-                Cleaning.template_id == row.template_id,
                 Cleaning.date >= today,
                 Cleaning.status.in_([STATUS_PLANNED, STATUS_IN_PROGRESS]),
                 Cleaning.reminder_sent_at.is_(None),
@@ -266,7 +222,6 @@ async def update_reminder_settings(
     unsent_tasks = (
         await db.execute(
             select(Cleaning).where(
-                Cleaning.template_id == row.template_id,
                 Cleaning.date >= today,
                 Cleaning.executor_id.is_not(None),
                 Cleaning.status.in_([STATUS_PLANNED, STATUS_IN_PROGRESS]),
@@ -277,7 +232,7 @@ async def update_reminder_settings(
     for cleaning in unsent_tasks:
         cleaning.executor_task_due_at = compute_reminder_due(cleaning.date, minutes, now)
     await db.commit()
-    return await serialize_reminder_settings(db, row)
+    return serialize_reminder_settings(row)
 
 
 def _task_kwargs(template: dict, cleaning: Cleaning, executor_name: str | None) -> dict:
@@ -343,20 +298,14 @@ async def create_one_off(
     today = _local_today(now)
     if day < today or day > today + timedelta(days=366):
         raise ApiError(422, "Дата уборки: не раньше сегодняшней и не позже чем через 366 дней")
-    template = await template_service.get_template(db, template_id)
+    template = await template_service.get_template(db)
     if template["total_items"] == 0:
         raise ApiError(409, MSG_EMPTY_TEMPLATE)
     executor = await _validate_active_executor(db, executor_id)
     start_t = _coerce_start_time(start_time)
     clean_place = _clean_place(place)
-    await _assert_slot_free(
-        db,
-        day=day,
-        start_time=start_t,
-        place=clean_place,
-        executor_id=executor.id if executor else None,
-    )
-    reminder = await get_reminder_settings(db, template["id"])
+    await _assert_date_free(db, day)
+    reminder = await get_reminder_settings(db)
     due = compute_reminder_due(day, reminder.time_minute, now)
     cleaning = _new_cleaning(
         day=day,
@@ -379,7 +328,7 @@ async def create_one_off(
         await db.flush()
     except IntegrityError as exc:
         await db.rollback()
-        raise ApiError(409, MSG_DUPLICATE_CLEANING) from exc
+        raise ApiError(409, MSG_DATE_BUSY) from exc
     if day == today:
         await create_snapshot(db, cleaning, now)
     if executor is not None:
@@ -509,6 +458,8 @@ async def cancel_cleaning(
         ).scalar_one()
         if int(marked) > 0:
             raise ApiError(409, "В уборке уже есть отметки — отменить нельзя.")
+    if cleaning.repeat_managed:
+        await _add_skip_date(db, cleaning.date)
     await _cancel_cleaning_core(db, cleaning, now=now, hidden_from_schedule=False)
     await db.commit()
     return await serialize_summary(db, cleaning)
@@ -535,18 +486,12 @@ async def move_cleaning(
         raise ApiError(422, "Дата уборки: не раньше сегодняшней и не позже чем через 366 дней")
     if new_date == cleaning.date:
         return await serialize_summary(db, cleaning)
-    if new_date == today and not await template_service.has_any_item(db, cleaning.template_id):
+    if new_date == today and not await template_service.has_any_item(db):
         raise ApiError(409, MSG_EMPTY_TEMPLATE)
-    await _assert_slot_free(
-        db,
-        day=new_date,
-        start_time=cleaning.start_time,
-        place=cleaning.place,
-        executor_id=cleaning.executor_id,
-        exclude_id=cleaning.id,
-    )
+    await _assert_date_free(db, new_date, exclude_id=cleaning.id)
     old_date = cleaning.date
     if cleaning.repeat_managed:
+        await _add_skip_date(db, old_date)
         cleaning.repeat_managed = False
         cleaning.repeat_id = None
     reminder_sent = cleaning.reminder_sent_at is not None
@@ -576,7 +521,7 @@ async def move_cleaning(
             executor_id=old_executor.id,
             now=now,
         )
-    reminder = await get_reminder_settings(db, cleaning.template_id)
+    reminder = await get_reminder_settings(db)
     cleaning.date = new_date
     cleaning.updated_at = now
     cleaning.version += 1
@@ -607,7 +552,7 @@ async def move_cleaning(
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
-        raise ApiError(409, MSG_DUPLICATE_CLEANING) from exc
+        raise ApiError(409, MSG_DATE_BUSY) from exc
     return await serialize_summary(db, cleaning)
 
 
@@ -629,14 +574,6 @@ async def set_cleaning_executor(
     old_executor_id = cleaning.executor_id
     if old_executor_id == executor_id:
         return await serialize_summary(db, cleaning)
-    await _assert_slot_free(
-        db,
-        day=cleaning.date,
-        start_time=cleaning.start_time,
-        place=cleaning.place,
-        executor_id=executor_id,
-        exclude_id=cleaning.id,
-    )
     old_executor = await db.get(Executor, old_executor_id) if old_executor_id else None
     was_informed = old_executor is not None and cleaning.executor_informed_at is not None
     if old_executor is not None:
@@ -660,9 +597,9 @@ async def set_cleaning_executor(
     cleaning.executor_task_due_at = None
     cleaning.version += 1
     cleaning.updated_at = now
-    template = await template_service.get_template(db, cleaning.template_id)
+    template = await template_service.get_template(db)
     if new_executor is not None:
-        reminder = await get_reminder_settings(db, cleaning.template_id)
+        reminder = await get_reminder_settings(db)
         cleaning.executor_task_due_at = compute_reminder_due(
             cleaning.date, reminder.time_minute, now
         )
@@ -683,7 +620,78 @@ async def set_cleaning_executor(
     return await serialize_summary(db, cleaning)
 
 
-def _validate_weekdays(weekdays: list[int]) -> list[int]:
+async def serialize_repeat_settings(db: AsyncSession, row: ScheduleSettings) -> dict:
+    executor = await db.get(Executor, row.default_executor_id) if row.default_executor_id else None
+    return {
+        "active": bool(row.repeat_active),
+        "weekdays": sorted(row.repeat_weekdays or []),
+        "default_executor_id": row.default_executor_id,
+        "default_executor": (
+            {"id": executor.id, "name": executor.name, "is_revoked": executor.is_revoked}
+            if executor is not None
+            else None
+        ),
+        "version": row.version,
+        "horizon_days": settings.repeat_horizon_days,
+    }
+
+
+async def _new_repeat_cleaning(
+    db: AsyncSession,
+    *,
+    day: date,
+    executor_id: int | None,
+    time_minute: int,
+    now: datetime,
+) -> Cleaning:
+    template = await template_service.ensure_default_template(db)
+    cleaning = _new_cleaning(
+        day=day,
+        executor_id=executor_id,
+        template_id=template.id,
+        start_time=time(9, 0),
+        place="Офис",
+        origin="repeat",
+        repeat_managed=True,
+        repeat_id=None,
+        created_by_user_id=None,
+        now=now,
+        reminder_due_at=compute_reminder_due(day, time_minute, now),
+        executor_task_due_at=compute_reminder_due(day, time_minute, now) if executor_id else None,
+    )
+    if executor_id is not None:
+        cleaning.executor_informed_at = now
+    db.add(cleaning)
+    await db.flush()
+    return cleaning
+
+
+async def _reassign_old_executor_notice(
+    db: AsyncSession, cleaning: Cleaning, old_executor: Executor, now: datetime
+) -> None:
+    if cleaning.executor_informed_at is not None and old_executor.telegram_chat_id is not None:
+        await enqueue(
+            db,
+            kind=KIND_EXECUTOR_REPLACED,
+            text=executor_replaced_text(cleaning.date),
+            recipient_type="executor",
+            chat_id=old_executor.telegram_chat_id,
+            cleaning_id=cleaning.id,
+            executor_id=old_executor.id,
+            now=now,
+        )
+
+
+async def update_repeat(
+    db: AsyncSession,
+    *,
+    weekdays: list[int],
+    default_executor_id: int | None,
+    expected_version: int,
+    now: datetime | None = None,
+) -> dict:
+    now = _now(now)
+    today = local_today()
     try:
         clean_days = sorted({int(d) for d in weekdays})
     except (TypeError, ValueError) as exc:
@@ -692,185 +700,218 @@ def _validate_weekdays(weekdays: list[int]) -> list[int]:
         raise ApiError(422, "Дни недели: выберите хотя бы один день")
     if any(d < 0 or d > 6 for d in clean_days):
         raise ApiError(422, "Дни недели: выберите дни с понедельника по воскресенье")
-    return clean_days
-
-
-def serialize_executor_brief(executor: Executor | None) -> dict | None:
-    if executor is None:
-        return None
-    return {"id": executor.id, "name": executor.name, "is_revoked": executor.is_revoked}
-
-
-async def serialize_repeat(db: AsyncSession, row: CleaningRepeat) -> dict:
-    executor = await db.get(Executor, row.executor_id) if row.executor_id else None
-    template = await db.get(CleaningTemplate, row.template_id)
-    return {
-        "id": row.id,
-        "executor": serialize_executor_brief(executor),
-        "template_id": row.template_id,
-        "template_name": template.name if template else None,
-        "start_time": _format_time(row.start_time),
-        "place": row.place,
-        "weekdays": sorted(row.weekdays or []),
-        "total_count": row.total_count,
-        "created_count": row.created_count,
-        "is_active": row.is_active,
-        "version": row.version,
-        "created_at": row.created_at.isoformat() if row.created_at else None,
-    }
-
-
-async def list_repeats(db: AsyncSession) -> list[dict]:
-    rows = (
-        await db.execute(select(CleaningRepeat).order_by(CleaningRepeat.id.desc()))
-    ).scalars().all()
-    return [await serialize_repeat(db, row) for row in rows]
-
-
-async def create_repeat(
-    db: AsyncSession,
-    *,
-    executor_id: int | None,
-    template_id: int | None,
-    weekdays: list[int],
-    count: int,
-    start_time: time | str | None = None,
-    place: str | None = None,
-    actor_id: int | None = None,
-    now: datetime | None = None,
-) -> dict:
-    now = _now(now)
-    clean_days = _validate_weekdays(weekdays)
-    try:
-        total_count = int(count)
-    except (TypeError, ValueError) as exc:
-        raise ApiError(422, "Количество повторов: от 1 до 100") from exc
-    if total_count < 1 or total_count > 100:
-        raise ApiError(422, "Количество повторов: от 1 до 100")
-    template = await template_service.get_template(db, template_id)
-    if template["total_items"] == 0:
+    schedule = await get_schedule_settings(db, lock=True)
+    if schedule.version != expected_version:
+        raise ApiError(409, MSG_CONFLICT)
+    await _validate_active_executor(db, default_executor_id)
+    if not await has_any_item(db):
         raise ApiError(409, MSG_EMPTY_TEMPLATE)
-    executor = await _validate_active_executor(db, executor_id)
-    start_t = _coerce_start_time(start_time)
-    clean_place = _clean_place(place)
-    reminder = await get_reminder_settings(db, template["id"])
-    days: list[date] = []
-    cursor = _local_today(now) + timedelta(days=1)
-    max_cursor = cursor + timedelta(days=366 * 5)
-    while len(days) < total_count and cursor <= max_cursor:
-        if cursor.weekday() in clean_days and not await _slot_occupied(
-            db,
-            day=cursor,
-            start_time=start_t,
-            place=clean_place,
-            executor_id=executor.id if executor else None,
-        ):
-            days.append(cursor)
-        cursor += timedelta(days=1)
-    if len(days) < total_count:
-        raise ApiError(409, "Не удалось найти достаточно свободных дат для повтора.")
-    repeat = CleaningRepeat(
-        executor_id=executor.id if executor else None,
-        template_id=template["id"],
-        start_time=start_t,
-        place=clean_place,
-        weekdays=clean_days,
-        total_count=total_count,
-        created_count=0,
-        is_active=True,
-        created_by_user_id=actor_id,
-        created_at=now,
-        updated_at=now,
-        version=1,
-    )
-    db.add(repeat)
+    old_active = bool(schedule.repeat_active)
+    old_days = set(schedule.repeat_weekdays or [])
+    old_default = schedule.default_executor_id
+    reminder = await get_reminder_settings(db)
+    minutes = reminder.time_minute
+    new_days = set(clean_days)
+
+    removed = (old_days - new_days) if old_active else set()
+    added = (new_days - old_days) if old_active else set(new_days)
+
+    if removed:
+        rows = (
+            await db.execute(
+                select(Cleaning)
+                .where(
+                    Cleaning.origin == "repeat",
+                    Cleaning.repeat_managed.is_(True),
+                    Cleaning.status == STATUS_PLANNED,
+                    Cleaning.date > today,
+                )
+                .order_by(Cleaning.date, Cleaning.id)
+                .with_for_update()
+            )
+        ).scalars().all()
+        for cleaning in rows:
+            if cleaning.date.weekday() in removed:
+                await _cancel_cleaning_core(db, cleaning, now=now, hidden_from_schedule=True)
+
+    changed_days = old_days != new_days or not old_active
+    schedule.repeat_active = True
+    schedule.repeat_weekdays = clean_days
+    schedule.default_executor_id = default_executor_id
+    schedule.version += 1
+    schedule.updated_at = now
+    if not old_active:
+        schedule.last_topup_date = today
     await db.flush()
-    cleanings: list[Cleaning] = []
-    for day in days:
-        cleaning = _new_cleaning(
-            day=day,
-            executor_id=executor.id if executor else None,
-            template_id=template["id"],
-            start_time=start_t,
-            place=clean_place,
-            origin="repeat",
-            repeat_managed=True,
-            repeat_id=repeat.id,
-            created_by_user_id=actor_id,
-            now=now,
-            reminder_due_at=compute_reminder_due(day, reminder.time_minute, now),
-            executor_task_due_at=(
-                compute_reminder_due(day, reminder.time_minute, now) if executor is not None else None
-            ),
+
+    existing_rows = (
+        await db.execute(
+            select(Cleaning)
+            .where(
+                Cleaning.origin == "repeat",
+                Cleaning.repeat_managed.is_(True),
+                Cleaning.status == STATUS_PLANNED,
+                Cleaning.date >= today,
+            )
+            .order_by(Cleaning.date, Cleaning.id)
+            .with_for_update()
         )
-        if executor is not None:
-            cleaning.executor_informed_at = now
-        db.add(cleaning)
-        cleanings.append(cleaning)
-    repeat.created_count = len(cleanings)
-    try:
-        await db.flush()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise ApiError(409, MSG_DUPLICATE_CLEANING) from exc
-    if executor is not None:
-        await enqueue(
-            db,
-            kind=KIND_EXECUTOR_WEEKDAYS,
-            text=executor_weekdays_text(
-                clean_days,
-                start_time=_format_time(start_t),
-                place=clean_place,
-                executor_name=executor.name,
-                zones=template["zones"],
-            ),
-            recipient_type="executor",
-            chat_id=executor.telegram_chat_id,
-            executor_id=executor.id,
-            now=now,
+    ).scalars().all()
+    for cleaning in existing_rows:
+        if cleaning.executor_overridden:
+            continue
+        if cleaning.executor_id == default_executor_id:
+            continue
+        old_executor = await db.get(Executor, cleaning.executor_id) if cleaning.executor_id else None
+        if old_executor is not None:
+            await _reassign_old_executor_notice(db, cleaning, old_executor, now)
+            await revoke_links_for_cleaning(db, cleaning.id, now=now)
+        await cancel_pending(
+            db, cleaning.id, kinds=[KIND_EXECUTOR_TASK_LINK, KIND_EXECUTOR_MOVE]
         )
+        cleaning.executor_id = default_executor_id
+        cleaning.executor_informed_at = None
+        cleaning.executor_task_sent_at = None
+        cleaning.executor_task_due_at = None
+        cleaning.version += 1
+        cleaning.updated_at = now
+        if default_executor_id is not None:
+            cleaning.executor_task_due_at = compute_reminder_due(cleaning.date, minutes, now)
+
+    if added:
+        for offset in range(1, settings.repeat_horizon_days + 1):
+            day = today + timedelta(days=offset)
+            if day.weekday() not in added:
+                continue
+            if await _date_skipped(db, day):
+                continue
+            if await _date_occupied(db, day):
+                continue
+            await _new_repeat_cleaning(
+                db,
+                day=day,
+                executor_id=default_executor_id,
+                time_minute=minutes,
+                now=now,
+            )
+
+    notify_weekdays = default_executor_id is not None and (
+        (not old_active) or old_default != default_executor_id or changed_days
+    )
+    if notify_weekdays:
+        executor = await db.get(Executor, default_executor_id)
+        if executor is not None and not executor.is_revoked and executor.telegram_chat_id is not None:
+            await enqueue(
+                db,
+                kind=KIND_EXECUTOR_WEEKDAYS,
+                text=executor_weekdays_text(clean_days),
+                recipient_type="executor",
+                chat_id=executor.telegram_chat_id,
+                executor_id=executor.id,
+                now=now,
+            )
+            informed_rows = (
+                await db.execute(
+                    select(Cleaning).where(
+                        Cleaning.origin == "repeat",
+                        Cleaning.repeat_managed.is_(True),
+                        Cleaning.executor_id == executor.id,
+                        Cleaning.date >= today,
+                        Cleaning.status.in_([STATUS_PLANNED, STATUS_IN_PROGRESS]),
+                    )
+                )
+            ).scalars().all()
+            for cleaning in informed_rows:
+                if cleaning.executor_informed_at is None:
+                    cleaning.executor_informed_at = now
     await db.commit()
-    summaries = await serialize_summaries(db, cleanings)
-    return {
-        "repeat": await serialize_repeat(db, repeat),
-        "cleanings": summaries,
-        "created": len(summaries),
-    }
+    await serialize_repeat_settings(db, schedule)
+    return await get_schedule_overview(db, now=now)
 
 
 async def stop_repeat(
-    db: AsyncSession,
-    repeat_id: int,
-    expected_version: int,
-    *,
-    now: datetime | None = None,
+    db: AsyncSession, expected_version: int, *, now: datetime | None = None
 ) -> dict:
     now = _now(now)
-    repeat = (
-        await db.execute(
-            select(CleaningRepeat).where(CleaningRepeat.id == repeat_id).with_for_update()
-        )
-    ).scalar_one_or_none()
-    if repeat is None:
-        raise ApiError(404, "Повтор не найден.")
-    if repeat.version != expected_version:
+    today = local_today()
+    schedule = await get_schedule_settings(db, lock=True)
+    if schedule.version != expected_version:
         raise ApiError(409, MSG_CONFLICT)
-    if repeat.is_active:
-        repeat.is_active = False
-        repeat.version += 1
-        repeat.updated_at = now
+    if schedule.repeat_active:
+        rows = (
+            await db.execute(
+                select(Cleaning)
+                .where(
+                    Cleaning.origin == "repeat",
+                    Cleaning.repeat_managed.is_(True),
+                    Cleaning.status == STATUS_PLANNED,
+                    Cleaning.date > today,
+                )
+                .order_by(Cleaning.date, Cleaning.id)
+                .with_for_update()
+            )
+        ).scalars().all()
+        for cleaning in rows:
+            await _cancel_cleaning_core(db, cleaning, now=now, hidden_from_schedule=True)
+        schedule.repeat_active = False
+        schedule.version += 1
+        schedule.updated_at = now
     await db.commit()
-    return await serialize_repeat(db, repeat)
+    return await get_schedule_overview(db, now=now)
 
 
 async def topup_repeat(db: AsyncSession, *, now: datetime | None = None) -> int:
-    """Совместимость с планировщиком: все уборки серии создаются при её создании."""
-    return 0
+    """Ежедневно в 00:05 добавляет дату, ставшую 56-й, с пропуском занятых/отменённых."""
+    now = _now(now)
+    local = to_local(now)
+    if local.time() < time(0, 5):
+        return 0
+    today = local.date()
+    schedule = await get_schedule_settings(db)
+    if not schedule.repeat_active or not (schedule.repeat_weekdays or []):
+        return 0
+    if not await has_any_item(db):
+        return 0
+    if schedule.last_topup_date is None:
+        schedule.last_topup_date = today
+        await db.commit()
+        return 0
+    if schedule.last_topup_date >= today:
+        return 0
+    reminder = await get_reminder_settings(db)
+    executor = (
+        await db.get(Executor, schedule.default_executor_id) if schedule.default_executor_id else None
+    )
+    if executor is not None and executor.is_revoked:
+        executor = None
+    weekdays = set(schedule.repeat_weekdays or [])
+    created = 0
+    day_cursor = schedule.last_topup_date + timedelta(days=1)
+    while day_cursor <= today:
+        boundary = day_cursor + timedelta(days=settings.repeat_horizon_days)
+        if boundary > today and boundary.weekday() in weekdays:
+            if not await _date_skipped(db, boundary) and not await _date_occupied(db, boundary):
+                cleaning = await _new_repeat_cleaning(
+                    db,
+                    day=boundary,
+                    executor_id=executor.id if executor else None,
+                    time_minute=reminder.time_minute,
+                    now=now,
+                )
+                cleaning.executor_informed_at = now if executor else None
+                created += 1
+        day_cursor += timedelta(days=1)
+    schedule.last_topup_date = today
+    schedule.updated_at = now
+    await db.commit()
+    return created
 
 
 async def get_schedule_overview(db: AsyncSession, *, now: datetime | None = None) -> dict:
     now = _now(now)
-    today = _local_today(now)
+    today = local_today()
+    schedule = await get_schedule_settings(db)
+    reminder = await get_reminder_settings(db)
     rows = (
         await db.execute(
             select(Cleaning)
@@ -879,16 +920,14 @@ async def get_schedule_overview(db: AsyncSession, *, now: datetime | None = None
                 Cleaning.hidden_from_schedule.is_(False),
                 Cleaning.status.in_([STATUS_PLANNED, STATUS_IN_PROGRESS]),
             )
-            .order_by(Cleaning.date, Cleaning.start_time, Cleaning.id)
+            .order_by(Cleaning.date, Cleaning.id)
         )
     ).scalars().all()
     cleanings = await serialize_summaries(db, list(rows))
-    repeats = await list_repeats(db)
-    templates = await template_service.list_templates(db)
     return {
         "today": today.isoformat(),
-        "templates": templates,
-        "repeats": repeats,
+        "repeat": await serialize_repeat_settings(db, schedule),
+        "reminder": serialize_reminder_settings(reminder),
         "cleanings": cleanings,
         "server_now": now.isoformat(),
     }

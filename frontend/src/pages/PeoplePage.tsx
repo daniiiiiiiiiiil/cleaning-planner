@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { ApiError, api } from '../lib/api'
 import type { RoleInfo, StaffUser, UsersResponse } from '../lib/types'
 import { useMutationError } from '../lib/useMutationError'
@@ -157,6 +158,13 @@ export function PeoplePage() {
       title="Люди"
       backFallback="/profile"
       subtitle="Список сотрудников офиса. Управлять людьми может обладатель особой роли."
+      right={
+        data.viewer_can_manage ? (
+          <Link to="/invitations" className="btn-primary">
+            Пригласить
+          </Link>
+        ) : undefined
+      }
     >
       <div className="space-y-3">
         {data.users.map((user) => {

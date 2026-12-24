@@ -1,23 +1,21 @@
-import { useEffect, useState } from 'react'
+﻿import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, api } from '../lib/api'
-import type { TemplateResponse, TemplateSummary } from '../lib/types'
+import type { TemplateResponse } from '../lib/types'
 import { useMutationError } from '../lib/useMutationError'
 import { useToast } from '../components/Toast'
 import { ConfirmDialog, Dialog, ErrorCard, FieldError, PageShell, Spinner } from '../components/ui'
-import { ReminderSettingsPanel } from './ReminderSettingsPage'
 import {
   ArrowDownIcon,
   ArrowUpIcon,
-  ClockIcon,
   PencilIcon,
   PlusIcon,
   TrashIcon,
 } from '../components/Icons'
 
 type NameDialogState = {
-  type: 'addTemplate' | 'renameTemplate' | 'addZone' | 'renameZone' | 'addItem' | 'renameItem'
+  type: 'addZone' | 'renameZone' | 'addItem' | 'renameItem'
   title: string
   label: string
   initial: string
@@ -45,38 +43,16 @@ export function TemplatePage() {
   const [deleteState, setDeleteState] = useState<DeleteState | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [reorderKey, setReorderKey] = useState<string | null>(null)
-  const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(null)
-  const [reminderOpen, setReminderOpen] = useState(false)
-
-  const templatesQuery = useQuery<{ items: TemplateSummary[] }>({
-    queryKey: ['templates'],
-    queryFn: () => api<{ items: TemplateSummary[] }>('/templates'),
-    refetchInterval: 5000,
-    refetchIntervalInBackground: true,
-  })
-  const templates = templatesQuery.data?.items ?? []
-  useEffect(() => {
-    if (selectedTemplateId === null && templates.length > 0) {
-      setSelectedTemplateId(templates[0].id)
-    } else if (
-      selectedTemplateId !== null &&
-      templates.length > 0 &&
-      !templates.some((item) => item.id === selectedTemplateId)
-    ) {
-      setSelectedTemplateId(templates[0].id)
-    }
-  }, [templates, selectedTemplateId])
 
   const templateQuery = useQuery<TemplateResponse>({
-    queryKey: ['template', selectedTemplateId],
-    queryFn: () => api<TemplateResponse>(`/template?template_id=${selectedTemplateId}`),
-    enabled: selectedTemplateId !== null,
+    queryKey: ['template'],
+    queryFn: () => api<TemplateResponse>('/template'),
     refetchInterval: 5000,
     refetchIntervalInBackground: true,
   })
   const template = templateQuery.data
 
-  if (selectedTemplateId === null || templateQuery.isLoading) {
+  if (templateQuery.isLoading) {
     return (
       <PageShell title="Шаблон" backFallback="/">
         <Spinner />
@@ -112,27 +88,6 @@ export function TemplatePage() {
       label: 'Название зоны',
       initial: '',
       placeholder: 'Например: Кухня',
-    })
-  }
-
-  function openAddTemplate() {
-    openDialog({
-      type: 'addTemplate',
-      title: 'Новый шаблон',
-      label: 'Название шаблона',
-      initial: '',
-      placeholder: 'Например: Генеральная уборка',
-    })
-  }
-
-  function openRenameTemplate() {
-    if (!template) return
-    openDialog({
-      type: 'renameTemplate',
-      title: 'Переименовать шаблон',
-      label: 'Название шаблона',
-      initial: template.name,
-      placeholder: 'Название шаблона',
     })
   }
 
@@ -178,29 +133,10 @@ export function TemplatePage() {
     setFieldError(null)
     try {
       let data: TemplateResponse
-      if (dialog.type === 'addTemplate') {
-        data = await api<TemplateResponse>('/templates', {
-          method: 'POST',
-          body: { name },
-        })
-        queryClient.setQueryData(['template', data.id], data)
-        setSelectedTemplateId(data.id)
-        void queryClient.invalidateQueries({ queryKey: ['templates'] })
-        setDialog(null)
-        return
-      } else if (dialog.type === 'renameTemplate') {
-        data = await api<TemplateResponse>(`/templates/${template.id}`, {
-          method: 'PATCH',
-          body: { name, version: template.version },
-        })
-        queryClient.setQueryData(['template', template.id], data)
-        void queryClient.invalidateQueries({ queryKey: ['templates'] })
-        setDialog(null)
-        return
-      } else if (dialog.type === 'addZone') {
+      if (dialog.type === 'addZone') {
         data = await api('/template/zones', {
           method: 'POST',
-          body: { name, version: template.version, template_id: template.id },
+          body: { name, version: template.version },
         })
       } else if (dialog.type === 'renameZone') {
         data = await api(`/template/zones/${dialog.zoneId}`, {
@@ -218,8 +154,7 @@ export function TemplatePage() {
           body: { name, version: template.version },
         })
       }
-      queryClient.setQueryData(['template', template.id], data)
-      void queryClient.invalidateQueries({ queryKey: ['templates'] })
+      queryClient.setQueryData(['template'], data)
       setDialog(null)
     } catch (error) {
       if (error instanceof ApiError) {
@@ -248,8 +183,7 @@ export function TemplatePage() {
           ? `/template/zones/${deleteState.id}?version=${template.version}`
           : `/template/items/${deleteState.id}?version=${template.version}`
       const data = await api<TemplateResponse>(url, { method: 'DELETE' })
-      queryClient.setQueryData(['template', template.id], data)
-      void queryClient.invalidateQueries({ queryKey: ['templates'] })
+      queryClient.setQueryData(['template'], data)
       setDeleteState(null)
     } catch (error) {
       handleError(error)
@@ -269,9 +203,9 @@ export function TemplatePage() {
     try {
       const data = await api<TemplateResponse>('/template/zones/reorder', {
         method: 'POST',
-        body: { ids, version: template.version, template_id: template.id },
+        body: { ids, version: template.version },
       })
-      queryClient.setQueryData(['template', template.id], data)
+      queryClient.setQueryData(['template'], data)
     } catch (error) {
       handleError(error)
     } finally {
@@ -291,7 +225,7 @@ export function TemplatePage() {
         method: 'POST',
         body: { ids, version: template.version },
       })
-      queryClient.setQueryData(['template', template.id], data)
+      queryClient.setQueryData(['template'], data)
     } catch (error) {
       handleError(error)
     } finally {
@@ -303,59 +237,22 @@ export function TemplatePage() {
     <PageShell
       title="Шаблон"
       backFallback="/"
-      subtitle="Шаблонов может быть несколько. Правки не меняют уже созданные чек-листы."
+      subtitle="Зоны и пункты, из которых создаётся чек-лист дня. Правки не меняют уже созданные чек-листы."
       right={
-        <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => setReminderOpen(true)}>
-            <ClockIcon className="h-4 w-4" />
-            Напоминание
-          </button>
-          <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={openAddZone}>
-            <PlusIcon className="h-4 w-4" />
-            Добавить
-          </button>
-        </div>
+        <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={openAddZone}>
+          <PlusIcon className="h-4 w-4" />
+          Добавить
+        </button>
       }
     >
-      <section className="card mb-4 p-4">
-        <label className="label" htmlFor="template-select">
-          Шаблон уборки
-        </label>
-        <select
-          id="template-select"
-          className="input"
-          value={String(template.id)}
-          disabled={busy}
-          onChange={(event) => setSelectedTemplateId(Number(event.target.value))}
-        >
-          {templates.map((item) => (
-            <option key={item.id} value={String(item.id)}>
-              {item.name} · {item.total_items} пунктов
-            </option>
-          ))}
-        </select>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={openRenameTemplate}>
-            <PencilIcon className="h-3.5 w-3.5" />
-            Переименовать
-          </button>
-          <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={openAddTemplate}>
-            <PlusIcon className="h-4 w-4" />
-            Новый шаблон
-          </button>
-        </div>
-      </section>
-
       {template.zones.length === 0 ? (
         <section className="card p-6 text-center">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-50 text-brand-700">
             <PlusIcon className="h-6 w-6" />
           </div>
-          <h2 className="mt-4 text-xl font-semibold tracking-[-0.02em] text-ink">
-            Сначала добавьте в шаблон хотя бы один пункт
-          </h2>
+          <h2 className="mt-4 text-xl font-bold text-slate-900">Шаблон пока пуст</h2>
           <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-slate-500">
-            Добавьте первую зону и пункты. Без пунктов назначить уборку по этому шаблону нельзя.
+            Добавьте первую зону и пункты. Без хотя бы одного пункта назначить уборку нельзя.
           </p>
           <button type="button" className="btn-primary mt-5 w-full" onClick={openAddZone}>
             Добавить зону
@@ -363,11 +260,6 @@ export function TemplatePage() {
         </section>
       ) : (
         <div className="space-y-4">
-          {template.is_empty && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900" role="status">
-              Сначала добавьте в шаблон хотя бы один пункт
-            </div>
-          )}
           {template.zones.map((zone, zoneIndex) => (
             <section key={zone.id} className="card p-4">
               <div className="flex items-start justify-between gap-2">
@@ -528,9 +420,7 @@ export function TemplatePage() {
           <p className="mt-1.5 text-xs text-slate-500">
             {dialog?.type === 'addItem' || dialog?.type === 'renameItem'
               ? 'От 2 до 100 символов, без повторов в зоне.'
-              : dialog?.type === 'addTemplate' || dialog?.type === 'renameTemplate'
-                ? 'От 2 до 50 символов, без повторов среди шаблонов.'
-                : 'От 2 до 50 символов, без повторов в шаблоне.'}
+              : 'От 2 до 50 символов, без повторов в шаблоне.'}
           </p>
         </form>
       </Dialog>
@@ -558,14 +448,6 @@ export function TemplatePage() {
         onCancel={() => setDeleteState(null)}
         onConfirm={() => void confirmDelete()}
       />
-      <Dialog
-        open={reminderOpen}
-        title={`Напоминание · ${template.name}`}
-        size="lg"
-        onClose={() => setReminderOpen(false)}
-      >
-        <ReminderSettingsPanel templateId={template.id} embedded />
-      </Dialog>
     </PageShell>
   )
 }

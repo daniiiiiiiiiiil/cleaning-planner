@@ -123,7 +123,7 @@ async def test_history_day_colors_and_multiple_cleanings_list(client):
     assert all("start_time" in c and "place" in c for c in day["cleanings"])
 
 
-async def test_report_counts_each_cleaning_separately_on_same_day(client):
+async def test_report_aggregates_missed_items_over_completed_cleanings(client):
     await login_admin(client)
     day = today() - timedelta(days=2)
     first = await _add(
@@ -144,22 +144,18 @@ async def test_report_counts_each_cleaning_separately_on_same_day(client):
     r = await client.get(f"/api/report?start={day.isoformat()}&end={day.isoformat()}")
     assert r.status_code == 200, r.text
     report = r.json()
-    assert report["completed"] == 2 and report["rows"]
-    rows = {row["cleaning_id"]: row for row in report["rows"]}
-    assert set(rows) == {first, second}
-    assert rows[second]["percent"] == 100 and rows[second]["missed_count"] == 1
-    assert rows[second]["total_count"] == 1
-    assert rows[second]["place"] == "Зал" and rows[second]["start_time"] == "11:00"
-    assert rows[second]["missed_items"] == [{"zone_name": "Зал", "item_name": "Пол"}]
-    assert rows[first]["percent"] == 67 and rows[first]["missed_count"] == 2
-    assert rows[first]["total_count"] == 3
-    assert rows[first]["place"] == "Кухня" and rows[first]["start_time"] == "09:00"
-    assert {item["item_name"] for item in rows[first]["missed_items"]} == {"Стол", "Холодильник"}
-    # Две уборки одного дня дают две отдельные строки, а не одну объединённую.
-    assert rows[first]["text"] != rows[second]["text"]
-    assert rows[first]["template_name"] == "Основной"
-    # Сортировка по убыванию доли пропусков.
-    assert [row["cleaning_id"] for row in report["rows"]] == [second, first]
+    assert report["completed"] == 2
+    rows = {(row["zone_name"], row["item_name"]): row for row in report["rows"]}
+    assert set(rows) == {("Кухня", "Стол"), ("Кухня", "Холодильник"), ("Зал", "Пол")}
+    kitchen = rows[("Кухня", "Стол")]
+    assert kitchen["missed_count"] == 1 and kitchen["total_count"] == 1
+    assert kitchen["percent"] == 100 and kitchen["text"] == "Кухня · Стол · 1 из 1 · 100 %"
+    hall = rows[("Зал", "Пол")]
+    assert hall["missed_count"] == 1 and hall["total_count"] == 2 and hall["percent"] == 50
+    assert hall["text"] == "Зал · Пол · 1 из 2 · 50 %"
+    # Строки — по пунктам, а не по уборкам; сортировка по доле пропусков.
+    assert [row["item_name"] for row in report["rows"]] == ["Стол", "Холодильник", "Пол"]
+    assert not any(row.get("cleaning_id") for row in report["rows"])
 
 
 def test_calendar_event_body_uses_start_time_place_and_one_hour():

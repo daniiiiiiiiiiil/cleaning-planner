@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from sqlalchemy import select, update
 
-from app.core.constants import MSG_DUPLICATE_CLEANING, MSG_EMPTY_TEMPLATE
+from app.core.constants import MSG_DATE_BUSY, MSG_EMPTY_TEMPLATE
 from app.core.timeutils import day_month, local_dt_utc, local_now, now_utc
 from app.db import SessionLocal
 from app.models import Cleaning, CleaningItem, ReminderSettings
@@ -19,9 +19,10 @@ async def test_one_off_validation_occupied_and_cancel_frees_date(client):
     r = await client.post("/api/schedule/one-off", json={"date": future(1).isoformat(), "executor_id": None})
     assert r.status_code == 409
     assert r.json()["detail"] == MSG_EMPTY_TEMPLATE
-    r = await client.post(
-        "/api/repeats",
-        json={"weekdays": [1], "count": 1, "start_time": "09:00", "place": "Офис"},
+    repeat = (await client.get("/api/schedule")).json()["repeat"]
+    r = await client.patch(
+        "/api/schedule/repeat",
+        json={"weekdays": [1], "default_executor_id": None, "version": repeat["version"]},
     )
     assert r.status_code == 409
     assert r.json()["detail"] == MSG_EMPTY_TEMPLATE
@@ -58,7 +59,7 @@ async def test_one_off_validation_occupied_and_cancel_frees_date(client):
     # Занятая дата
     r = await client.post("/api/schedule/one-off", json={"date": day.isoformat(), "executor_id": None})
     assert r.status_code == 409
-    assert r.json()["detail"] == MSG_DUPLICATE_CLEANING
+    assert r.json()["detail"] == MSG_DATE_BUSY
 
     # Отменённая уборка дату не занимает
     r = await client.post(f"/api/cleanings/{first['id']}/cancel", json={"version": first["version"]})
@@ -97,7 +98,7 @@ async def test_move_rules_same_cleaning_and_snapshot_on_today(client):
         f"/api/cleanings/{c['id']}/move", json={"date": future(6).isoformat(), "version": c["version"]}
     )
     assert r.status_code == 409
-    assert r.json()["detail"] == MSG_DUPLICATE_CLEANING
+    assert r.json()["detail"] == MSG_DATE_BUSY
     # В прошлое нельзя
     r = await client.post(
         f"/api/cleanings/{c['id']}/move",
@@ -141,7 +142,7 @@ async def test_move_rules_same_cleaning_and_snapshot_on_today(client):
     assert r.status_code == 200
     r = await client.post("/api/schedule/one-off", json={"date": today().isoformat(), "executor_id": None})
     assert r.status_code == 409
-    assert r.json()["detail"] == MSG_DUPLICATE_CLEANING
+    assert r.json()["detail"] == MSG_DATE_BUSY
 
 
 async def test_snapshot_copied_at_midnight_and_template_edits_do_not_affect_past(client):

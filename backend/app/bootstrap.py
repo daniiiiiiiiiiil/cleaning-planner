@@ -20,7 +20,7 @@ logger = logging.getLogger("app.bootstrap")
 
 async def bootstrap(session: AsyncSession) -> None:
     """Идемпотентная начальная настройка: singleton-строки и первый администратор из .env."""
-    default_template = await ensure_default_template(session)
+    await ensure_default_template(session)
     if await session.get(ScheduleSettings, 1) is None:
         session.add(
             ScheduleSettings(
@@ -32,19 +32,11 @@ async def bootstrap(session: AsyncSession) -> None:
             )
         )
     has_reminder = (
-        await session.execute(
-            select(ReminderSettings).where(ReminderSettings.template_id == default_template.id)
-        )
+        await session.execute(select(ReminderSettings).order_by(ReminderSettings.id).limit(1))
     ).scalar_one_or_none()
     if has_reminder is None:
         session.add(
-            ReminderSettings(
-                template_id=default_template.id,
-                text=None,
-                time_minute=16 * 60,
-                recipients_all=True,
-                version=1,
-            )
+            ReminderSettings(text=None, time_minute=16 * 60, version=1)
         )
     await session.flush()
 

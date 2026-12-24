@@ -42,10 +42,11 @@ interface PageShellProps {
   embedded?: boolean
 }
 
-export function PageShell({ title, subtitle, right, children, embedded = false }: PageShellProps) {
+export function PageShell({ title, subtitle, right, backFallback = '/', children, embedded = false }: PageShellProps) {
   if (embedded) return <div className="space-y-4">{children}</div>
   return (
     <div className="container-app pt-6 sm:pt-8">
+      <BackButton fallback={backFallback} />
       <div className="mb-5 flex items-start justify-between gap-3">
         <div>
           <h1 className="text-[28px] font-semibold leading-[1.15] tracking-[-0.04em] text-ink sm:text-[36px]">{title}</h1>

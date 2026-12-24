@@ -137,6 +137,7 @@ export function CalendarPage() {
   const selectedDay = selectedDate ? byDate.get(selectedDate) : undefined
   const monthTitle = `${MONTHS_NOMINATIVE[anchor.month]} ${anchor.year}`
   const selectedIsFutureOrToday = selectedDate !== null && selectedDate >= today
+  const nearest = dashboard.data?.nearest ?? null
 
   return (
       <div className="container-app pt-6 sm:pt-8">
@@ -150,6 +151,31 @@ export function CalendarPage() {
               Выберите день, чтобы посмотреть уборки и открыть чек-лист.
             </p>
           </div>
+        </div>
+
+        <div className="card mb-4 flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5" aria-label="Ближайшая уборка">
+          {nearest ? (
+            <>
+              <div>
+                <p className="eyebrow">Ближайшая уборка</p>
+                <p className="mt-1 text-lg font-semibold tracking-[-0.02em] text-ink">
+                  {dayMonthFromIso(nearest.date)}
+                  {nearest.date === today ? ' · сегодня' : ''}
+                </p>
+                <p className="mt-0.5 text-sm text-slate-500">
+                  {nearest.status_label} · {nearest.start_time} · {nearest.place}
+                  {nearest.executor ? ` · ${nearest.executor.name}` : ' · исполнитель не назначен'}
+                </p>
+              </div>
+              {nearest.date === today && (
+                <Link to={`/checklist/${nearest.id}`} className="btn-primary">
+                  Открыть чек-лист
+                </Link>
+              )}
+            </>
+          ) : (
+            <p className="text-sm text-slate-500">Ближайшая уборка пока не назначена.</p>
+          )}
         </div>
 
         <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1.55fr)_minmax(270px,0.75fr)]">

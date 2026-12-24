@@ -124,7 +124,7 @@ async def test_executor_link_in_outbox_is_placeholder_and_retry_works(client):
         assert new.status_code == 200 and new.json()["state"] == "checklist"
 
 
-async def test_dashboard_keeps_completed_today_and_lists_multiple_cleanings(client):
+async def test_dashboard_keeps_completed_today_and_single_date_limit(client):
     await login_admin(client)
     await make_template(client, {"Кухня": ["Протереть стол"]})
     first = (
@@ -138,17 +138,16 @@ async def test_dashboard_keeps_completed_today_and_lists_multiple_cleanings(clie
             },
         )
     ).json()
-    second = (
-        await client.post(
-            "/api/schedule/one-off",
-            json={
-                "date": today().isoformat(),
-                "executor_id": None,
-                "start_time": "11:00",
-                "place": "Зал",
-            },
-        )
-    ).json()
+    second = await client.post(
+        "/api/schedule/one-off",
+        json={
+            "date": today().isoformat(),
+            "executor_id": None,
+            "start_time": "11:00",
+            "place": "Зал",
+        },
+    )
+    assert second.status_code == 409
     future_cleaning = (
         await client.post(
             "/api/schedule/one-off",
@@ -161,10 +160,9 @@ async def test_dashboard_keeps_completed_today_and_lists_multiple_cleanings(clie
     assert r.status_code == 200, r.text
 
     dash = (await client.get("/api/dashboard")).json()
-    assert len(dash["today_cleanings"]) == 2
+    assert len(dash["today_cleanings"]) == 1
     by_id = {item["id"]: item for item in dash["today_cleanings"]}
     assert by_id[first["id"]]["status"] == STATUS_COMPLETED
-    assert by_id[second["id"]]["status"] == STATUS_PLANNED
     assert dash["today_cleaning"]["id"] == first["id"]
     assert dash["nearest"]["id"] == first["id"]
     assert any(item["id"] == future_cleaning["id"] for item in dash["upcoming"])
@@ -267,7 +265,7 @@ def test_frontend_updates_report_and_keeps_checklist_on_network_error():
     report = (root / "pages" / "ReportPage.tsx").read_text(encoding="utf-8")
     assert "refetchInterval: 5000" in report
     assert "refetchInterval: 15000" not in report
-    assert "missed_items" in report
+    assert "missed_count" in report and "total_count" in report
 
     pages = (root / "pages" / "CleaningPages.tsx").read_text(encoding="utf-8")
     assert "if (!detailQuery.data)" in pages

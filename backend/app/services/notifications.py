@@ -154,7 +154,9 @@ def staff_move_text(new_date: date) -> str:
 
 
 async def effective_reminder_text(db: AsyncSession) -> str:
-    row = await db.get(ReminderSettings, 1)
+    row = (
+        await db.execute(select(ReminderSettings).order_by(ReminderSettings.id).limit(1))
+    ).scalar_one_or_none()
     if row is not None and row.text:
         return row.text
     return DEFAULT_REMINDER_TEXT

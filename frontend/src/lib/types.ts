@@ -113,8 +113,8 @@ export interface TemplateZone {
 }
 
 export interface TemplateResponse {
-  id: number
-  name: string
+  id?: number
+  name?: string
   version: number
   zones: TemplateZone[]
   total_items: number
@@ -130,36 +130,26 @@ export interface TemplateSummary {
 }
 
 export interface ReminderSettings {
-  id: number
-  template_id: number
   text: string
   custom_text: string | null
   default_text: string
   time: string
-  recipients_all: boolean
-  recipient_ids: number[]
   version: number
 }
 
-export interface RepeatInfo {
-  id: number
-  executor: ExecutorBrief | null
-  template_id: number
-  template_name: string | null
-  start_time: string
-  place: string
+export interface RepeatSettings {
+  active: boolean
   weekdays: number[]
-  total_count: number
-  created_count: number
-  is_active: boolean
+  default_executor_id: number | null
+  default_executor: ExecutorBrief | null
   version: number
-  created_at?: string | null
+  horizon_days: number
 }
 
 export interface ScheduleOverview {
   today: string
-  templates: TemplateSummary[]
-  repeats: RepeatInfo[]
+  repeat: RepeatSettings
+  reminder: ReminderSettings
   cleanings: CleaningSummary[]
   server_now: string
 }
@@ -185,17 +175,11 @@ export interface ExecutorInviteResponse {
 }
 
 export interface ReportRow {
-  cleaning_id: number
-  date: string
-  date_label: string
-  start_time: string
-  place: string
-  template_name: string | null
-  executor_name: string | null
+  zone_name: string
+  item_name: string
   missed_count: number
   total_count: number
   percent: number
-  missed_items: { zone_name: string; item_name: string }[]
   text: string
 }
 

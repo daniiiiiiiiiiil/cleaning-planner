@@ -186,6 +186,9 @@ class ExecutorInvitation(Base):
 
 class CleaningTemplate(Base):
     __tablename__ = "cleaning_templates"
+    __table_args__ = (
+        Index("uq_cleaning_templates_singleton", text("(true)"), unique=True),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -200,7 +203,7 @@ class CleaningTemplate(Base):
 class TemplateZone(Base):
     __tablename__ = "template_zones"
     __table_args__ = (
-        UniqueConstraint("template_id", "name_key", name="uq_template_zones_template_name_key"),
+        UniqueConstraint("name_key", name="uq_template_zones_name_key"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -253,34 +256,16 @@ class ScheduleSettings(Base):
 
 class ReminderSettings(Base):
     __tablename__ = "reminder_settings"
+    __table_args__ = (
+        Index("uq_reminder_settings_singleton", text("(true)"), unique=True),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    template_id: Mapped[int] = mapped_column(
-        ForeignKey("cleaning_templates.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
-    )
     text: Mapped[str | None] = mapped_column(String(500), nullable=True)
     time_minute: Mapped[int] = mapped_column(Integer, nullable=False, default=16 * 60)
-    recipients_all: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
-    )
-
-
-class ReminderRecipient(Base):
-    __tablename__ = "reminder_recipients"
-    __table_args__ = (
-        UniqueConstraint(
-            "reminder_settings_id", "user_id", name="uq_reminder_recipients_settings_user"
-        ),
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    reminder_settings_id: Mapped[int] = mapped_column(
-        ForeignKey("reminder_settings.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
 
 
@@ -329,24 +314,15 @@ class CleaningRepeat(Base):
 class Cleaning(Base):
     __tablename__ = "cleanings"
     __table_args__ = (
-        # Точная копия запрещена: тот же исполнитель, дата, время и место.
-        # Отменённая уборка не занимает слот. NULL-исполнитель — отдельный индекс.
+        # На одну дату — одна неудалённая уборка. Для создаваемых/переносимых
+        # уборок уникальность даты держит индекс; completed/not_done старой
+        # версии могли иметь дубли и сохранены в истории. Сервис проверяет
+        # любую дату со статусом != cancelled.
         Index(
-            "uq_cleanings_slot_executor",
-            "executor_id",
+            "uq_cleanings_active_date",
             "date",
-            "start_time",
-            "place",
             unique=True,
-            postgresql_where=text("status <> 'cancelled' AND executor_id IS NOT NULL"),
-        ),
-        Index(
-            "uq_cleanings_slot_unassigned",
-            "date",
-            "start_time",
-            "place",
-            unique=True,
-            postgresql_where=text("status <> 'cancelled' AND executor_id IS NULL"),
+            postgresql_where=text("status IN ('planned', 'in_progress')"),
         ),
     )
 
@@ -515,7 +491,6 @@ __all__ = [
     "TemplateItem",
     "ScheduleSettings",
     "ReminderSettings",
-    "ReminderRecipient",
     "RepeatSkipDate",
     "CleaningRepeat",
     "Cleaning",

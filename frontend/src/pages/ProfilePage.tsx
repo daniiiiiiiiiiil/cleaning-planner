@@ -136,6 +136,12 @@ export function ProfilePage() {
       </section>
 
       <div className="mt-4 grid gap-2">
+        {(me.has_any_special || me.is_system_admin) && (
+          <Link to="/people" className="btn-secondary w-full justify-between">
+            <span>Люди</span>
+            <span aria-hidden="true">›</span>
+          </Link>
+        )}
         {me.is_system_admin && (
           <Link to="/system" className="btn-secondary w-full justify-between">
             <span>Состояние системы</span>

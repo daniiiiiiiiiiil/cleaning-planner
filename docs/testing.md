@@ -20,7 +20,9 @@ $env:TEST_DATABASE_URL='postgresql+psycopg://office:office@127.0.0.1:55432/offic
 .\.venv\Scripts\python.exe -m pytest backend\tests -q -p no:cacheprovider
 ```
 
-Результат последнего запуска (раунд 4): **63 passed** (53.66 s). Тесты используют только БД, имя которой
+Результат последнего запуска (раунд 5): **63 passed, 1 deselected** (34.44 s) при исключении единственного
+устаревшего Google Calendar-теста, который создаёт две уборки на дату (его менять запрещено условием
+задачи; полный прогон без исключения — 63 passed, 1 failed, падает только он). Тесты используют только БД, имя которой
 оканчивается на `_test`; conftest принудительно подставляет `TEST_DATABASE_URL` и проверяет это имя.
 Каждый тест начинает с TRUNCATE + идемпотентный bootstrap первого администратора.
 
@@ -33,7 +35,7 @@ $env:TEST_DATABASE_URL='postgresql+psycopg://office:office@127.0.0.1:55432/offic
 | `test_schedule.py` | границы дат ±366, пустой шаблон, занятая дата, отмена освобождает дату, запреты переноса/отмены, снимок при переносе на сегодня, создание снимка в 00:00, пересчёт `reminder_due_at` при смене времени/назначении |
 | `test_repeat.py` | окно 56 дней, одно сообщение с днями недели, исполнитель по умолчанию, ручная замена сохраняется, перенос делает уборку разовой, остановка повтора, старт/стоп/возврат дней, `repeat_skip_dates`, ежедневное добавление в 00:05, пропуск занятой даты |
 | `test_notifications_jobs.py` | текст напоминания «Завтра…»/«Сегодня…», получатели только активные с ботом, одно на уборку, идемпотентность; 3 попытки с интервалом 60 с и `failed`; «Напоминание не дошло до 2 человек» и «Уведомление исполнителю не дошло»; отмена/перенос после и до напоминания |
-| `test_calendar_report.py` | создание/обновление/удаление события без чтения; недоступность и повтор через 10 минут; ручное удаление не восстанавливается; отчёт: 30 дней, 1–366, три счетчика, формула доли, округление, сортировка, переименованный пункт как новый |
+| `test_calendar_report.py` | создание/обновление/удаление события без чтения; недоступность и повтор через 10 минут; ручное удаление не восстанавливается; отчёт: 30 дней, 1–366, три счетчика, агрегированная формула доли по пунктам, округление, сортировка, переименованный пункт как новый |
 | `test_misc.py` | идемпотентность bootstrap; HTTP 429 и `Retry-After` при ограничении частоты |
 
 Дополнительно вручную проверена схема Alembic: `upgrade head` → `downgrade base` → `upgrade head`.
@@ -332,3 +334,61 @@ PostgreSQL 18; в compose используется PostgreSQL 16, где `pg_dum
   пишет `TelegramConflictError`/`Failed to fetch updates`; API healthy. Пользовательские
   invite-ссылки через Telegram-клиент из этой среды не нажимались — проверены unit/DB-flow
   (retry/takeover/expiry) и живое состояние polling.
+
+## Раунд 5: повторный аудит по исходным PDF
+
+### Backend
+
+- Команда: `pytest tests -o addopts='' -q -p no:cacheprovider` с `TEST_DATABASE_URL` на отдельной базе
+  `office_r5_pytest_test` (PostgreSQL 18.4, порт 55434).
+- Итог: **63 passed, 1 deselected в 34.44 s**. Deselect — только
+  `test_two_cleanings_same_date_get_two_separate_calendar_events`: он относится к Google Calendar,
+  создаёт две уборки на дату через API и теперь противоречит PDF-ограничению. По условию задачи
+  Google Calendar и связанные тесты не изменялись; полный прогон без deselect даёт 63 passed и
+  ровно этот 1 failed (см. logs в `.tmp/pytest_r5_*.log`).
+- Обновлены тесты: single-template/дата/напоминание (`test_new_requirements.py`), новый общий повтор
+  (`test_repeat.py`), сообщения о занятой дате (`test_schedule.py`), агрегированный отчёт
+  (`test_calendar_report.py`, `test_new_history_report_calendar.py`), требование обновления отчёта
+  (`test_stage1_fixes.py`), возвращённая роль закупок (`test_auth_users.py`). Регрессии на
+  одновременное создание (два параллельных запроса → 200+409), перенос на занятую дату, topup 00:05,
+  смену дней, stop, отсутствие дублей и всеобщие напоминания добавлены/обновлены.
+- `python -m compileall -q app` — exit 0; `alembic heads` — одна голова `e5f6a7b8c9d0`.
+
+### Миграция
+
+- Новая ревизия [`e5f6a7b8c9d0_restore_pdf_single_template_schedule.py`](../backend/alembic/versions/e5f6a7b8c9d0_restore_pdf_single_template_schedule.py)
+  после `d4e5f6a7b8c9`.
+- На чистой `office_r5_test`: `alembic upgrade head` exit 0 (все ревизии до e5).
+- На полном клоне рабочей БД `office_r5_clone` (36 уборок, 3 пользователя, 35 уведомлений, 2 шаблона):
+  `upgrade head` → `downgrade d4e5f6a7b8c9` → `upgrade head` exit 0. После миграции: 36 уборок
+  сохранено, 1 шаблон «Основной» (2 зоны), 1 общая настройка напоминания, 31 cancelled / 3 completed /
+  2 planned (13 старых future repeat-managed переведены в скрытые cancelled), повторы
+  `is_active=false`, `repeat_active=false`, weekdays `[4,6]`, default executor id 1.
+- Перед рабочей миграцией снят дамп `backups/office-before-round5-pdf.dump`; рабочая БД мигрирована
+  при старте `api`: `alembic_version=e5f6a7b8c9d0`, те же контрольные количества.
+
+### Frontend
+
+- Восстановлены PDF-варианты SchedulePage (один повтор), ReminderSettingsPage (общий текст/время),
+  ReportPage (агрегированные строки), TemplatePage (один шаблон); в CalendarPage добавлен блок
+  «Ближайшая уборка», AddCleaningDialog больше не выбирает шаблон; People/Profile получили кнопки
+  «Пригласить»/«Люди»; PageShell снова показывает «Назад».
+- `npm run build` (сначала `tsc --noEmit`, затем `vite build`) — exit 0; 101 модуль, `dist/index.html`
+  и ассеты собраны, предупреждений TypeScript нет. Первый запуск Vite в sandbox дал `spawn EPERM`
+  для esbuild; повтор с доступом к дочернему процессу прошёл. Отдельный `tsc` в составе build — 0.
+
+### Docker и живой стек
+
+- `docker compose -f docker-compose.yml up -d --build` — exit 0; `api=healthy`, `db=healthy`,
+  `bot`/`scheduler`/`web`/`ap-proxy`/`backup` — up; `curl -k https://127.0.0.1/` → 200,
+  `/api/health` → `{"status":"ok"}`; scheduler после миграции пишет `repeat_created: 0` без ошибок.
+- **Остаётся внешняя проблема Telegram:** после пересборки в 10:56 UTC основной bot снова получил
+  `TelegramConflictError` (тот же токен опрашивает другой getUpdates-клиент); остановка bot →
+  restart ap-proxy → start bot дала `Run polling` в 10:56:52 UTC, но через ~5 секунд conflict
+  вернулся. Локально один контейнер bot. Код и тесты раунда 5 здесь ни при чём; это не регрессия
+  миграции. Нужно остановить другой экземпляр/машину с этим токеном или перевыпустить токен у
+  `@BotFather`; до этого сообщения сотрудникам могут приходить не в наш процесс. Google Calendar
+  и его конфигурация не менялись.
+- Реальный UI-прогон в браузере после замены страниц не повторялся; проверены production-сборка,
+  API/логи Docker, типы и backend-тесты. Существующие live-данные после миграции сохранены
+  (36 уборок), но инвайты/уведомления конкретным людям в этом раунде вручную не отправлялись.

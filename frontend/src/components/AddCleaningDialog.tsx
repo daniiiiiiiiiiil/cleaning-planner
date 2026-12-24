@@ -18,7 +18,6 @@ export function AddCleaningDialog({ date, onClose }: AddCleaningDialogProps) {
   const toast = useToast()
   const handleError = useMutationError()
   const [formDate, setFormDate] = useState(date ?? '')
-  const [templateId, setTemplateId] = useState('')
   const [executorId, setExecutorId] = useState('')
   const [startTime, setStartTime] = useState('09:00')
   const [place, setPlace] = useState('Офис')
@@ -41,10 +40,7 @@ export function AddCleaningDialog({ date, onClose }: AddCleaningDialogProps) {
 
   useEffect(() => {
     if (date === null) return
-    const templates = schedule?.templates ?? []
-    const firstUsable = templates.find((template) => !template.is_empty) ?? templates[0]
     setFormDate(date)
-    setTemplateId(firstUsable ? String(firstUsable.id) : '')
     setExecutorId('')
     setStartTime('09:00')
     setPlace('Офис')
@@ -52,14 +48,6 @@ export function AddCleaningDialog({ date, onClose }: AddCleaningDialogProps) {
     // Сбрасываем поля только при новом открытии/смене выбранной даты.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [date])
-
-  useEffect(() => {
-    if (!templateId && schedule?.templates.length) {
-      const firstUsable =
-        schedule.templates.find((template) => !template.is_empty) ?? schedule.templates[0]
-      setTemplateId(String(firstUsable.id))
-    }
-  }, [schedule?.templates, templateId])
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -75,7 +63,6 @@ export function AddCleaningDialog({ date, onClose }: AddCleaningDialogProps) {
         body: {
           date: formDate,
           executor_id: executorId ? Number(executorId) : null,
-          template_id: templateId ? Number(templateId) : null,
           start_time: startTime,
           place,
         },
@@ -137,21 +124,6 @@ export function AddCleaningDialog({ date, onClose }: AddCleaningDialogProps) {
             value={formDate}
             onChange={(event) => setFormDate(event.target.value)}
           />
-          <label className="label mt-4" htmlFor="add-template">
-            Шаблон
-          </label>
-          <select
-            id="add-template"
-            className="input"
-            value={templateId}
-            onChange={(event) => setTemplateId(event.target.value)}
-          >
-            {schedule.templates.map((template) => (
-              <option key={template.id} value={String(template.id)} disabled={template.is_empty}>
-                {template.name} · {template.total_items} пунктов
-              </option>
-            ))}
-          </select>
           <label className="label mt-4" htmlFor="add-executor">
             Исполнитель
           </label>
@@ -196,8 +168,8 @@ export function AddCleaningDialog({ date, onClose }: AddCleaningDialogProps) {
           </div>
           <FieldError message={error} />
           <p className="mt-2 text-xs leading-relaxed text-slate-500">
-            На одну дату можно назначить несколько уборок. Точная копия с тем же исполнителем, датой,
-            временем и местом запрещена.
+            Для всех исполнителей действует один общий шаблон уборки. На одну дату можно назначить
+            только одну уборку — если дата уже занята, система покажет это при сохранении.
           </p>
         </form>
       )}

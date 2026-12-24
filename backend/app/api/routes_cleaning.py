@@ -13,11 +13,9 @@ from app.api.schemas import (
     ItemUpdateIn,
     MoveIn,
     OneOffIn,
-    RepeatCreateIn,
+    RepeatIn,
     ReminderSettingsIn,
-    TemplateCreateIn,
     TemplateNameIn,
-    TemplateRenameIn,
     TemplateReorderIn,
     VersionIn,
 )
@@ -45,8 +43,6 @@ from app.services.reports import build_report, default_report_period
 from app.services.schedule import (
     cancel_cleaning,
     create_one_off,
-    create_repeat,
-    list_repeats,
     get_dashboard,
     get_reminder_settings,
     get_schedule_overview,
@@ -54,6 +50,7 @@ from app.services.schedule import (
     serialize_reminder_settings,
     set_cleaning_executor,
     stop_repeat,
+    update_repeat,
     update_reminder_settings,
 )
 
@@ -67,10 +64,9 @@ router = APIRouter(prefix="/api", tags=["cleaning"])
 
 @router.get("/template")
 async def template_get(
-    template_id: int | None = Query(default=None),
     ctx: AuthContext = Depends(require_cleaning_responsible), db: AsyncSession = Depends(get_db)
 ):
-    data = await template_service.get_template(db, template_id)
+    data = await template_service.get_template(db)
     await db.commit()
     return data
 
@@ -82,37 +78,6 @@ async def templates_list(
     data = await template_service.list_templates(db)
     await db.commit()
     return {"items": data}
-
-
-@router.post("/templates")
-async def template_create(
-    payload: TemplateCreateIn,
-    ctx: AuthContext = Depends(require_cleaning_responsible),
-    db: AsyncSession = Depends(get_db),
-):
-    return await template_service.create_template(db, payload.name)
-
-
-@router.patch("/templates/{template_id}")
-async def template_rename(
-    template_id: int,
-    payload: TemplateRenameIn,
-    ctx: AuthContext = Depends(require_cleaning_responsible),
-    db: AsyncSession = Depends(get_db),
-):
-    return await template_service.rename_template(
-        db, template_id, payload.name, payload.version
-    )
-
-
-@router.delete("/templates/{template_id}")
-async def template_delete(
-    template_id: int,
-    version: int = Query(...),
-    ctx: AuthContext = Depends(require_cleaning_responsible),
-    db: AsyncSession = Depends(get_db),
-):
-    return await template_service.delete_template(db, template_id, version)
 
 
 @router.post("/template/zones")
@@ -222,46 +187,32 @@ async def schedule_one_off(
         day=payload.date,
         executor_id=payload.executor_id,
         actor_id=ctx.user.id,
-        template_id=payload.template_id,
         start_time=payload.start_time,
         place=payload.place,
     )
 
 
-@router.post("/repeats")
-async def repeat_create(
-    payload: RepeatCreateIn,
+@router.patch("/schedule/repeat")
+async def schedule_repeat(
+    payload: RepeatIn,
     ctx: AuthContext = Depends(require_cleaning_responsible),
     db: AsyncSession = Depends(get_db),
 ):
-    return await create_repeat(
+    return await update_repeat(
         db,
-        executor_id=payload.executor_id,
-        template_id=payload.template_id,
         weekdays=payload.weekdays,
-        count=payload.count,
-        start_time=payload.start_time,
-        place=payload.place,
-        actor_id=ctx.user.id,
+        default_executor_id=payload.default_executor_id,
+        expected_version=payload.version,
     )
 
 
-@router.get("/repeats")
-async def repeats_list(
-    ctx: AuthContext = Depends(require_cleaning_responsible),
-    db: AsyncSession = Depends(get_db),
-):
-    return {"items": await list_repeats(db)}
-
-
-@router.post("/repeats/{repeat_id}/stop")
-async def repeat_stop(
-    repeat_id: int,
+@router.post("/schedule/repeat/stop")
+async def schedule_repeat_stop(
     payload: VersionIn,
     ctx: AuthContext = Depends(require_cleaning_responsible),
     db: AsyncSession = Depends(get_db),
 ):
-    return await stop_repeat(db, repeat_id, payload.version)
+    return await stop_repeat(db, payload.version)
 
 
 @router.post("/cleanings/{cleaning_id}/move")
@@ -296,12 +247,11 @@ async def cleaning_set_executor(
 
 @router.get("/reminder-settings")
 async def reminder_settings_get(
-    template_id: int | None = Query(default=None),
     ctx: AuthContext = Depends(require_cleaning_responsible), db: AsyncSession = Depends(get_db)
 ):
-    row = await get_reminder_settings(db, template_id)
+    row = await get_reminder_settings(db)
     await db.commit()
-    return await serialize_reminder_settings(db, row)
+    return serialize_reminder_settings(row)
 
 
 @router.put("/reminder-settings")
@@ -315,9 +265,6 @@ async def reminder_settings_put(
         text=payload.text,
         time_value=payload.time,
         expected_version=payload.version,
-        template_id=payload.template_id,
-        recipients_all=payload.recipients_all,
-        recipient_ids=payload.recipient_ids,
     )
 
 
